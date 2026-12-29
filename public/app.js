@@ -141,6 +141,128 @@ function showToast(msg) {
   }, 2400);
 }
 
+// ============================================================
+// Session token transport (works even when a preview proxy strips cookies)
+// ============================================================
+const SESSION_TOKEN_KEY = 'me_session_token';
+const SESSION_TOKEN_PARAM = '_st';
+const SESSION_HANDOFF_PARAM = '_h';
+const AUTORESTORE_GUARD_KEY = 'me_autorestore_at';
+let sessionToken = '';
+
+function sessionStores() {
+  const stores = [];
+  try { const s = window.sessionStorage; if (s) stores.push(s); } catch {}
+  try { const s = window.localStorage; if (s) stores.push(s); } catch {}
+  return stores;
+}
+
+function storageWorks() {
+  for (const store of sessionStores()) {
+    try {
+      const probe = '__me_probe__';
+      store.setItem(probe, '1');
+      store.removeItem(probe);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function readStoredSessionToken() {
+  for (const store of sessionStores()) {
+    try {
+      const value = store.getItem(SESSION_TOKEN_KEY);
+      if (value) return value;
+    } catch {}
+  }
+  return '';
+}
+
+function storeSessionToken(token) {
+  sessionToken = String(token || '');
+  for (const store of sessionStores()) {
+    try {
+      if (sessionToken) store.setItem(SESSION_TOKEN_KEY, sessionToken);
+      else store.removeItem(SESSION_TOKEN_KEY);
+    } catch {}
+  }
+}
+
+// Adds the session token to a same-origin URL for requests the browser makes
+// itself (img/video/audio/iframe/download links), which cannot carry headers.
+function authUrl(url) {
+  if (!url || typeof url !== 'string' || !sessionToken) return url;
+  if (!url.startsWith('/') || url.startsWith('//')) return url;
+  const hashIdx = url.indexOf('#');
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  if (new RegExp(`[?&]${SESSION_TOKEN_PARAM}=`).test(base)) return url;
+  return `${base}${base.includes('?') ? '&' : '?'}${SESSION_TOKEN_PARAM}=${encodeURIComponent(sessionToken)}${hash}`;
+}
+
+function downloadUrl(url) {
+  const authed = authUrl(url);
+  return `${authed}${authed.includes('?') ? '&' : '?'}download=1`;
+}
+
+(function initSessionTransport() {
+  let fromUrl = '';
+  let canStore = false;
+  try {
+    const url = new URL(location.href);
+    fromUrl = url.searchParams.get(SESSION_TOKEN_PARAM) || '';
+    const hasNavParam = Boolean(fromUrl) || url.searchParams.has(SESSION_HANDOFF_PARAM);
+    canStore = storageWorks();
+    // Hide the token from the address bar/history once storage can carry it
+    // across reloads. Without usable storage, keep ?_st in the URL so a reload
+    // in a locked-down embedded frame still authenticates.
+    if (canStore && hasNavParam) {
+      try {
+        url.searchParams.delete(SESSION_TOKEN_PARAM);
+        url.searchParams.delete(SESSION_HANDOFF_PARAM);
+        history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {}
+    }
+  } catch {}
+  if (fromUrl) storeSessionToken(fromUrl);
+  else sessionToken = readStoredSessionToken();
+
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = function mediaVidAuthFetch(input, init) {
+    let nextInput = input;
+    let nextInit = init;
+    try {
+      const raw = typeof input === 'string' ? input : (input instanceof URL ? input.href : '');
+      if (sessionToken && raw) {
+        const resolved = new URL(raw, location.href);
+        const authExempt = resolved.pathname === '/api/auth/login'
+          || resolved.pathname === '/api/auth/signup'
+          || resolved.pathname === '/api/auth/resend'
+          || resolved.pathname === '/api/auth/session';
+        if (resolved.origin === location.origin && !authExempt) {
+          if (typeof input === 'string') nextInput = authUrl(input);
+          else nextInput = new URL(authUrl(resolved.pathname + resolved.search + resolved.hash), resolved.origin);
+          const headers = new Headers(nextInit?.headers || undefined);
+          if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${sessionToken}`);
+          nextInit = { ...(nextInit || {}), headers };
+        }
+      }
+    } catch {}
+    const pending = nativeFetch(nextInput, nextInit);
+    pending.then((res) => {
+      try {
+        const fresh = res.headers.get('X-Session-Token');
+        if (!fresh || fresh === sessionToken) return;
+        let responsePath = '';
+        try { responsePath = new URL(res.url || location.href, location.href).pathname; } catch {}
+        if (responsePath !== '/api/auth/logout') storeSessionToken(fresh);
+      } catch {}
+    }).catch(() => {});
+    return pending;
+  };
+})();
+
 async function apiJson(url, options = {}) {
   const res = await fetch(url, {
     headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -165,6 +287,7 @@ let sessionRedirecting = false;
 function handleSessionExpired() {
   if (sessionRedirecting) return;
   sessionRedirecting = true;
+  storeSessionToken('');
   clearTimeout(prefSaveTimer);
   const here = location.pathname + location.search;
   const next = here && here !== '/' && !here.startsWith('/login') ? `?next=${encodeURIComponent(here)}` : '';
@@ -276,6 +399,7 @@ const accountMenu = (() => {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
     } catch {}
+    storeSessionToken('');
     location.replace('/login.html');
   });
   return { close: () => setOpen(false), isOpen: () => open };
@@ -292,6 +416,8 @@ async function initAuth() {
     if (!res.ok) return true;
     const data = await res.json().catch(() => ({}));
     if (!data.user) return true;
+    if (data.sessionToken) storeSessionToken(data.sessionToken);
+    try { sessionStorage.removeItem(AUTORESTORE_GUARD_KEY); } catch {}
     auth.user = data.user;
     auth.ready = true;
     renderAccount();
@@ -816,7 +942,7 @@ function extractVideoMeta(item) {
     video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
-    video.src = item.url;
+    video.src = authUrl(item.url);
 
     let settled = false;
     const finish = (val) => {
@@ -918,7 +1044,7 @@ function renderItems() {
         const img = document.createElement('img');
         img.className = 'thumb-img';
         img.loading = 'lazy';
-        img.src = item.url;
+        img.src = authUrl(item.url);
         img.alt = item.name;
         thumb.appendChild(img);
       } else if (item.category === 'video') {
@@ -1001,7 +1127,7 @@ function renderItems() {
         <div class="detail-name-cell">
           <span class="detail-mini-icon">${
             item.category === 'image'
-              ? `<img src="${escapeHtml(item.url)}" loading="lazy" alt="" />`
+              ? `<img src="${escapeHtml(authUrl(item.url))}" loading="lazy" alt="" />`
               : getItemSvg(item, true)
           }</span>
           <span class="detail-filename" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
@@ -1344,14 +1470,14 @@ function openCardInLightbox(card) {
   lb.classList.remove('hidden');
   document.getElementById('lightboxBadge').textContent = `${card.styleName} · ${card.tier}`;
   document.getElementById('lightboxTitle').textContent = `${card.id} (${card.file})`;
-  document.getElementById('btnLightboxDownload').href = card.previewUrl;
+  document.getElementById('btnLightboxDownload').href = authUrl(card.previewUrl);
   document.getElementById('lightboxSpeed').classList.add('hidden');
   document.getElementById('btnLightboxPip').classList.add('hidden');
   document.getElementById('btnLightboxPrev').classList.add('hidden');
   document.getElementById('btnLightboxNext').classList.add('hidden');
 
   const stage = document.getElementById('stageMediaWrap');
-  stage.innerHTML = `<iframe class="lightbox-card-iframe" src="${escapeHtml(card.previewUrl)}" title="${escapeHtml(card.id)}"></iframe>`;
+  stage.innerHTML = `<iframe class="lightbox-card-iframe" src="${escapeHtml(authUrl(card.previewUrl))}" title="${escapeHtml(card.id)}"></iframe>`;
 }
 
 function renderToolbarAndStatus() {
@@ -1481,7 +1607,7 @@ async function renderInspector() {
       return;
     }
     pane.innerHTML = `
-      <iframe class="card-iframe-frame" src="${escapeHtml(card.previewUrl)}" title="${escapeHtml(card.id)}"></iframe>
+      <iframe class="card-iframe-frame" src="${escapeHtml(authUrl(card.previewUrl))}" title="${escapeHtml(card.id)}"></iframe>
       <div class="inspector-title" style="margin-top:8px">${escapeHtml(card.name || card.id)}</div>
       <div class="inspector-subtitle">${escapeHtml(card.styleName)} · ${escapeHtml(card.tier)}</div>
       <div class="inspector-actions" style="margin-top:8px">
@@ -1574,9 +1700,9 @@ async function renderInspector() {
 
   let previewHtml = `<div class="inspector-icon-hero">${getItemSvg(item, false)}</div>`;
   if (item.category === 'video') {
-    previewHtml = `<video controls preload="metadata" playsinline src="${escapeHtml(item.url)}"></video>`;
+    previewHtml = `<video controls preload="metadata" playsinline src="${escapeHtml(authUrl(item.url))}"></video>`;
   } else if (item.category === 'image') {
-    previewHtml = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.name)}" />`;
+    previewHtml = `<img src="${escapeHtml(authUrl(item.url))}" alt="${escapeHtml(item.name)}" />`;
   } else if (item.isTextPreviewable) {
     previewHtml = `<pre id="inspectorTextPre">Loading preview…</pre>`;
   }
@@ -1590,7 +1716,7 @@ async function renderInspector() {
       <button class="cmd-btn primary-solid" id="inspPrimaryOpen">
         ${item.isDirectory ? 'Open folder' : item.category === 'video' ? 'Theater player' : item.category === 'audio' ? 'Play audio' : 'Open preview'}
       </button>
-      ${!item.isDirectory ? `<a class="cmd-btn" href="${escapeHtml(item.url)}?download=1" download>Download</a>` : ''}
+      ${!item.isDirectory ? `<a class="cmd-btn" href="${escapeHtml(downloadUrl(item.url))}" download>Download</a>` : ''}
     </div>
 
     <div class="prop-list">
@@ -1657,7 +1783,7 @@ function openItem(item, currentList = getSortedItems()) {
     openLightbox(previewables, Math.max(0, idx));
     return;
   }
-  window.open(item.url, '_blank', 'noopener');
+  window.open(authUrl(item.url), '_blank', 'noopener');
 }
 
 // Persistent Bottom Audio Dock
@@ -1668,9 +1794,9 @@ function playAudioInDock(item) {
   document.getElementById('audioDock').classList.remove('hidden');
   document.getElementById('audioTrackName').textContent = item.name;
   document.getElementById('audioTrackSub').textContent = `${item.typeLabel} · ${formatBytes(item.size)}`;
-  document.getElementById('btnAudioDownload').href = `${item.url}?download=1`;
+  document.getElementById('btnAudioDownload').href = downloadUrl(item.url);
 
-  audioEl.src = item.url;
+  audioEl.src = authUrl(item.url);
   audioEl.playbackRate = Number(document.getElementById('audioSpeedSelect').value || 1);
   audioEl.play().catch(() => {});
 }
@@ -1744,7 +1870,7 @@ async function openLightbox(items, index) {
 
   document.getElementById('lightboxBadge').textContent = item.category.toUpperCase();
   document.getElementById('lightboxTitle').textContent = item.name;
-  document.getElementById('btnLightboxDownload').href = `${item.url}?download=1`;
+  document.getElementById('btnLightboxDownload').href = downloadUrl(item.url);
 
   const isVideo = item.category === 'video';
   document.getElementById('lightboxSpeed').classList.toggle('hidden', !isVideo);
@@ -1760,12 +1886,12 @@ async function openLightbox(items, index) {
     vid.controls = true;
     vid.autoplay = true;
     vid.playsInline = true;
-    vid.src = item.url;
+    vid.src = authUrl(item.url);
     vid.playbackRate = Number(document.getElementById('lightboxSpeed').value || 1);
     stage.appendChild(vid);
   } else if (item.category === 'image') {
     const img = document.createElement('img');
-    img.src = item.url;
+    img.src = authUrl(item.url);
     img.alt = item.name;
     stage.appendChild(img);
   } else if (item.isTextPreviewable) {
@@ -2121,9 +2247,10 @@ class UploadTask {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       this.xhr = xhr;
-      xhr.open('PUT', `/api/upload/chunk?id=${this.id}&offset=${offset}`, true);
+      xhr.open('PUT', authUrl(`/api/upload/chunk?id=${this.id}&offset=${offset}`), true);
       xhr.timeout = 120000;
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      if (sessionToken) xhr.setRequestHeader('Authorization', `Bearer ${sessionToken}`);
       let lastProgress = Date.now();
       const stall = setInterval(() => {
         if (Date.now() - lastProgress > 45000) xhr.abort(); // stalled connection
@@ -2526,7 +2653,7 @@ function downloadSelected() {
   files.forEach((file, i) => {
     setTimeout(() => {
       const a = document.createElement('a');
-      a.href = `${file.url}?download=1`;
+      a.href = downloadUrl(file.url);
       a.download = file.name;
       document.body.appendChild(a);
       a.click();
@@ -2587,7 +2714,7 @@ function openContextMenu(x, y, targetItem = null, sortedList = []) {
       () => openItem(targetItem, sortedList)
     );
     if (!targetItem.isDirectory) {
-      addItem('Open raw stream in new tab', '', () => window.open(targetItem.url, '_blank', 'noopener'));
+      addItem('Open raw stream in new tab', '', () => window.open(authUrl(targetItem.url), '_blank', 'noopener'));
       addItem('Copy direct stream URL', '', copySelectedStreamUrl);
       addItem('Download', '', downloadSelected);
       if (targetItem.category === 'video' || targetItem.category === 'audio' || targetItem.ext === '.json') {
@@ -3457,4 +3584,4 @@ window.addEventListener('load', scheduleCmdLayout);
 
 
 // Shared with backup.js (Backup & Restore to the user's computer)
-Object.assign(window, { uploadEntries, formatBytes, escapeHtml, showToast, refreshCurrent, handleSessionExpired });
+Object.assign(window, { uploadEntries, formatBytes, escapeHtml, showToast, refreshCurrent, handleSessionExpired, authUrl, downloadUrl });

@@ -234,7 +234,7 @@
     const next = () => {
       if (i >= todo.length) { localStorage.setItem('vaultDownloaded', JSON.stringify(saved)); render(); return; }
       const f = todo[i++];
-      const a = document.createElement('a'); a.href = `/files/${encPath(f.path)}?download=1`; a.download = f.path.split('/').pop();
+      const a = document.createElement('a'); a.href = window.downloadUrl ? window.downloadUrl(`/files/${encPath(f.path)}`) : `/files/${encPath(f.path)}?download=1`; a.download = f.path.split('/').pop();
       document.body.appendChild(a); a.click(); a.remove();
       saved[f.path] = `${f.size}:${f.mtimeMs}`;
       setTimeout(next, 900);

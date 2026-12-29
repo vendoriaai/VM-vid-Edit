@@ -19,7 +19,7 @@ const __dirname = path.dirname(__filename);
 // refuses to start — it never falls back to running without authentication.
 // ============================================================================
 const AUTH_CORE_FILE = path.join(__dirname, 'auth-core.mjs');
-const AUTH_CORE_SHA256 = '718a9272771f366eace2e4798703453f2e4bb7fb5a4899dfee2f36cc96e6aa88';
+const AUTH_CORE_SHA256 = '880aa1279e7b606f996b3d5b6652df590e7cc9409cd95ec7a4a5984e84e2570c';
 const authCoreBytes = await fsp.readFile(AUTH_CORE_FILE).catch(() => null);
 if (!authCoreBytes) {
   console.error('\n[FATAL] auth-core.mjs is missing. Login, sign-up and the Supabase connection are required');
@@ -527,8 +527,9 @@ async function generateSpeechIslandTranscript(videoAbsPath, outJsonAbsPath) {
 function setCommonHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-Conflict-Mode');
-  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-Conflict-Mode, Authorization, X-Session-Token');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, X-Session-Token');
+  res.setHeader('Referrer-Policy', 'no-referrer');
 }
 
 function sendJson(res, statusCode, payload) {
@@ -1240,6 +1241,23 @@ async function serveStyleLibraryPreview(req, res, pathname) {
       /https:\/\/cdn\.jsdelivr\.net\/npm\/gsap@[^"']+\/gsap\.min\.js/g,
       '/vendor/gsap.min.js'
     );
+    // When cookies are unavailable (embedded preview), carry the session token
+    // from the iframe URL onto the card's local sub-resources (tokens.css etc.).
+    let previewToken = '';
+    try {
+      previewToken = new URL(req.url || '/', 'http://localhost').searchParams.get('_st') || '';
+    } catch {}
+    if (previewToken) {
+      const addToken = (rawUrl) => {
+        if (!rawUrl || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(rawUrl)) return rawUrl;
+        const hashIdx = rawUrl.indexOf('#');
+        const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : '';
+        const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+        if (/[?&]_st=/.test(base)) return rawUrl;
+        return `${base}${base.includes('?') ? '&' : '?'}_st=${encodeURIComponent(previewToken)}${hash}`;
+      };
+      html = html.replace(/\b(href|src)(\s*=\s*["'])([^"']+)(["'])/gi, (m, attr, eq, url, quote) => `${attr}${eq}${addToken(url)}${quote}`);
+    }
 
     const previewHarness = `
 <style>
@@ -1713,6 +1731,12 @@ const server = http.createServer(async (req, res) => {
     // These routes, the auth gate below and the login page itself are sealed in
     // auth-core.mjs and cannot be disabled through settings or the environment.
     if (await authCore.handlePublicAuthRoutes(req, res, urlObj)) return;
+
+    // ---- Public app-shell assets (static UI code/fonts; never vault data) ----
+    // These must load even when an embedded preview proxy strips cookies.
+    if ((req.method === 'GET' || req.method === 'HEAD') && authCore.isPublicShellAsset(pathname)) {
+      return await serveStaticAsset(req, res, pathname);
+    }
 
     // ---- Auth gate: every route below requires a signed-in Supabase user ----
     const auth = await authCore.authorizeRequest(req, res, urlObj);
@@ -2283,6 +2307,20 @@ async function verifyAuthGateLive() {
 
   const forged = await fetch(`${origin}/api/list`, { ...plainOpts, headers: { Cookie: 'me_session=forged-cookie-value' } });
   expect(forged.status === 401, 'forged session cookie is not rejected with 401');
+
+  const forgedQuery = await fetch(`${origin}/api/list?_st=forged-cookie-value`, plainOpts);
+  expect(forgedQuery.status === 401, 'forged query session token is not rejected with 401');
+
+  const forgedHeader = await fetch(`${origin}/api/list`, { ...plainOpts, headers: { Authorization: 'Bearer forged-cookie-value' } });
+  expect(forgedHeader.status === 401, 'forged bearer session token is not rejected with 401');
+
+  const forgedHandoff = await fetch(`${origin}/?_h=forged-handoff-code`, htmlOpts);
+  expect(forgedHandoff.status === 302 && String(forgedHandoff.headers.get('location') || '').startsWith('/login.html'), 'forged handoff code is not redirected to /login.html');
+
+  const shellApp = await fetch(`${origin}/app.js`, plainOpts);
+  expect(shellApp.status === 200, 'public app-shell script is not served without cookies');
+  const shellVendor = await fetch(`${origin}/vendor/gsap.min.js`, plainOpts);
+  expect(shellVendor.status === 200, 'public vendor asset is not served without cookies');
 
   const prefs = await fetch(`${origin}/api/preferences`, {
     ...plainOpts,

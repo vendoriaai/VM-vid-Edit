@@ -20,6 +20,8 @@
 // a Supabase Management API token in this file.
 // ============================================================================
 
+import crypto from 'node:crypto';
+
 export const AUTH_BACKEND = Object.freeze({
   projectRef: 'jbfykzhlhvcmtwijpgbz',
   supabaseUrl: 'https://jbfykzhlhvcmtwijpgbz.supabase.co',
@@ -74,7 +76,11 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
 const SUPABASE_URL = AUTH_BACKEND.supabaseUrl.replace(/\/+$/, '');
 const SUPABASE_PUBLISHABLE_KEY = AUTH_BACKEND.publishableKey;
 const SESSION_COOKIE = 'me_session';
+const SESSION_QUERY_PARAM = '_st';
+const SESSION_HANDOFF_PARAM = '_h';
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
+const HANDOFF_TTL_MS = 90 * 1000; // short-lived one-time navigation handoff
+const sessionHandoffs = new Map(); // handoff code -> { session, expiresAt }
 const PASSWORD_MIN_LENGTH = 8;
 const AUTH_USER_CACHE_MS = 30 * 1000;
 const PREF_SORT_FIELDS = new Set(['name', 'mtimeMs', 'size', 'typeLabel']);
@@ -203,6 +209,79 @@ function clearSessionCookie(req, res) {
   res.setHeader('Set-Cookie', buildSessionCookie(req, '', 0));
 }
 
+function issueHandoff(session) {
+  const now = Date.now();
+  for (const [code, entry] of sessionHandoffs) {
+    if (entry.expiresAt <= now) sessionHandoffs.delete(code);
+  }
+  while (sessionHandoffs.size > 500) {
+    const oldest = sessionHandoffs.keys().next().value;
+    if (oldest === undefined) break;
+    sessionHandoffs.delete(oldest);
+  }
+  const code = crypto.randomBytes(24).toString('base64url');
+  sessionHandoffs.set(code, { session, expiresAt: now + HANDOFF_TTL_MS });
+  return code;
+}
+
+function takeHandoff(code) {
+  if (!code) return null;
+  const entry = sessionHandoffs.get(code);
+  if (!entry) return null;
+  sessionHandoffs.delete(code);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry.session;
+}
+
+function requestUrlFor(req) {
+  try {
+    return new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    return null;
+  }
+}
+
+function requestSessionCandidates(req, urlObj) {
+  const candidates = [];
+  const authorization = String(req.headers.authorization || '');
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+  if (bearer && bearer[1].trim()) candidates.push({ raw: bearer[1].trim(), transport: 'header' });
+  const headerToken = req.headers['x-session-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    candidates.push({ raw: headerToken.trim(), transport: 'header' });
+  }
+  if (urlObj && urlObj.searchParams) {
+    const queryToken = urlObj.searchParams.get(SESSION_QUERY_PARAM);
+    if (queryToken && queryToken.trim()) candidates.push({ raw: queryToken.trim(), transport: 'query' });
+  }
+  const cookieToken = parseCookies(req)[SESSION_COOKIE];
+  if (cookieToken) candidates.push({ raw: cookieToken, transport: 'cookie' });
+  return candidates;
+}
+
+async function validateSessionToken(session) {
+  let current = session;
+  let refreshed = false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (current.expiresAt <= nowSec + 30) {
+    const next = await refreshSupabaseSession(current);
+    if (!next) return null;
+    current = next;
+    refreshed = true;
+  }
+  let user = await verifyAccessToken(current.accessToken);
+  if (!user && !refreshed) {
+    const next = await refreshSupabaseSession(current);
+    if (next) {
+      current = next;
+      refreshed = true;
+      user = await verifyAccessToken(current.accessToken);
+    }
+  }
+  if (!user) return null;
+  return { user, session: current, refreshed };
+}
+
 async function verifyAccessToken(accessToken) {
   const now = Date.now();
   const cached = authUserCache.get(accessToken);
@@ -239,41 +318,43 @@ async function refreshSupabaseSession(session) {
   return pending;
 }
 
-// Resolves the signed-in user from the session cookie, refreshing tokens when needed.
-async function resolveSession(req, res) {
-  const raw = parseCookies(req)[SESSION_COOKIE];
-  if (!raw) return null;
-  let session = decodeSessionCookie(raw);
-  if (!session) {
-    clearSessionCookie(req, res);
-    return null;
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
-  let refreshed = false;
-  if (session.expiresAt <= nowSec + 30) {
-    const next = await refreshSupabaseSession(session);
-    if (!next) {
-      clearSessionCookie(req, res);
-      return null;
-    }
-    session = next;
-    refreshed = true;
-  }
-  let user = await verifyAccessToken(session.accessToken);
-  if (!user && !refreshed) {
-    const next = await refreshSupabaseSession(session);
-    if (next) {
-      session = next;
-      refreshed = true;
-      user = await verifyAccessToken(session.accessToken);
+// Resolves the signed-in user from the session cookie, a one-time navigation
+// handoff code (?_h=), or a bearer/query session token (Authorization: Bearer,
+// X-Session-Token, ?_st=). The token transports keep login working in embedded
+// previews/proxies that strip Cookie headers, and refresh tokens when needed.
+async function resolveSession(req, res, urlObj = null) {
+  const url = urlObj || requestUrlFor(req);
+
+  const handoffCode = url && url.searchParams ? url.searchParams.get(SESSION_HANDOFF_PARAM) : '';
+  if (handoffCode) {
+    const handed = takeHandoff(handoffCode);
+    if (handed) {
+      const result = await validateSessionToken(handed);
+      if (result) {
+        setSessionCookie(req, res, result.session);
+        res.setHeader('X-Session-Token', encodeSessionCookie(result.session));
+        return { user: result.user, session: result.session, transport: 'handoff' };
+      }
     }
   }
-  if (!user) {
-    clearSessionCookie(req, res);
-    return null;
+
+  let sawCookie = false;
+  for (const candidate of requestSessionCandidates(req, url)) {
+    if (candidate.transport === 'cookie') sawCookie = true;
+    const decoded = decodeSessionCookie(candidate.raw);
+    if (!decoded) continue;
+    const result = await validateSessionToken(decoded);
+    if (!result) continue;
+    if (candidate.transport === 'cookie') {
+      if (result.refreshed) setSessionCookie(req, res, result.session);
+      return { user: result.user, session: result.session, transport: 'cookie' };
+    }
+    if (result.refreshed) setSessionCookie(req, res, result.session);
+    res.setHeader('X-Session-Token', encodeSessionCookie(result.session));
+    return { user: result.user, session: result.session, transport: candidate.transport };
   }
-  if (refreshed) setSessionCookie(req, res, session);
-  return { user, session };
+  if (sawCookie) clearSessionCookie(req, res);
+  return null;
 }
 
 function isValidEmail(value) {
@@ -460,7 +541,13 @@ async function handleAuthSignup(req, res) {
     markLoginAndGetProfile(auth),
     initialPrefs ? upsertPreferences(auth, initialPrefs) : fetchPreferences(auth),
   ]);
-  return sendJson(res, 201, { ok: true, user: publicUser(user, profile), preferences });
+  return sendJson(res, 201, {
+    ok: true,
+    user: publicUser(user, profile),
+    preferences,
+    sessionToken: encodeSessionCookie(session),
+    handoff: issueHandoff(session),
+  });
 }
 
 async function handleAuthLogin(req, res) {
@@ -501,11 +588,17 @@ async function handleAuthLogin(req, res) {
     markLoginAndGetProfile(auth),
     pending ? upsertPreferences(auth, pending) : fetchPreferences(auth),
   ]);
-  return sendJson(res, 200, { ok: true, user: publicUser(user, profile), preferences });
+  return sendJson(res, 200, {
+    ok: true,
+    user: publicUser(user, profile),
+    preferences,
+    sessionToken: encodeSessionCookie(session),
+    handoff: issueHandoff(session),
+  });
 }
 
-async function handleAuthLogout(req, res) {
-  const auth = await resolveSession(req, res);
+async function handleAuthLogout(req, res, urlObj) {
+  const auth = await resolveSession(req, res, urlObj);
   clearSessionCookie(req, res);
   if (auth) {
     authUserCache.delete(auth.session.accessToken);
@@ -515,19 +608,19 @@ async function handleAuthLogout(req, res) {
   return sendJson(res, 200, { ok: true });
 }
 
-async function handleAuthMe(req, res) {
-  const auth = await resolveSession(req, res);
+async function handleAuthMe(req, res, urlObj) {
+  const auth = await resolveSession(req, res, urlObj);
   if (!auth) return sendJson(res, 401, { error: 'Not authenticated', code: 'UNAUTHENTICATED' });
   const [profile, preferences] = await Promise.all([fetchProfile(auth), fetchPreferences(auth)]);
-  return sendJson(res, 200, { user: publicUser(auth.user, profile), preferences });
-}
-
-// Only allow redirects back into this app (never to another origin or the auth pages)
-function sanitizeNextPath(raw) {
-  const value = String(raw || '');
-  if (!value.startsWith('/') || value.startsWith('//') || value.length > 512) return '/';
-  if (value.startsWith('/login') || value.startsWith('/auth/') || value.startsWith('/api/')) return '/';
-  return value;
+  const payload = {
+    user: publicUser(auth.user, profile),
+    preferences,
+    sessionToken: encodeSessionCookie(auth.session),
+  };
+  if (urlObj && urlObj.searchParams.get('handoff') === '1') {
+    payload.handoff = issueHandoff(auth.session);
+  }
+  return sendJson(res, 200, payload);
 }
 
 function redirectResponse(res, location) {
@@ -573,11 +666,7 @@ async function handleAuthConfirm(req, res, urlObj) {
   const tokenHash = String(urlObj.searchParams.get('token_hash') || '').trim();
   const rawType = String(urlObj.searchParams.get('type') || 'signup').trim().toLowerCase();
   const type = AUTH_CONFIRM_TYPES.has(rawType) ? rawType : 'signup';
-  const next = sanitizeNextPath(urlObj.searchParams.get('next'));
-  const failure = (reason) => {
-    const nextParam = next === '/' ? '' : `&next=${encodeURIComponent(next)}`;
-    return redirectResponse(res, `/login.html?verify=${encodeURIComponent(reason)}${nextParam}`);
-  };
+  const failure = (reason) => redirectResponse(res, `/login.html?verify=${encodeURIComponent(reason)}`);
   if (!tokenHash) return failure('missing');
 
   const r = await supabaseFetch('/auth/v1/verify', {
@@ -606,7 +695,9 @@ async function handleAuthConfirm(req, res, urlObj) {
     markLoginAndGetProfile(auth),
     pending ? upsertPreferences(auth, pending) : Promise.resolve(null),
   ]);
-  return redirectResponse(res, next);
+  // Always land on the main page, carrying the session in the URL only for
+  // this one navigation so the app can store it if cookies are stripped.
+  return redirectResponse(res, `/?_st=${encodeURIComponent(encodeSessionCookie(session))}`);
 }
 
 // Exchanges the tokens Supabase appends to the URL fragment after a default
@@ -642,7 +733,21 @@ async function handleAuthSession(req, res) {
     markLoginAndGetProfile(auth),
     pending ? upsertPreferences(auth, pending) : fetchPreferences(auth),
   ]);
-  return sendJson(res, 200, { ok: true, user: publicUser(user, profile), preferences });
+  return sendJson(res, 200, {
+    ok: true,
+    user: publicUser(user, profile),
+    preferences,
+    sessionToken: encodeSessionCookie(session),
+    handoff: issueHandoff(session),
+  });
+}
+
+// Static app-shell files that contain no private data and must load even when
+// an embedded preview proxy strips cookies before the request reaches us.
+const PUBLIC_SHELL_ASSETS = new Set(['/styles.css', '/app.js', '/backup.js', '/favicon.ico']);
+
+export function isPublicShellAsset(pathname) {
+  return PUBLIC_SHELL_ASSETS.has(pathname) || pathname.startsWith('/vendor/');
 }
 
 // ============================================================================
@@ -650,7 +755,7 @@ async function handleAuthSession(req, res) {
 // ============================================================================
 const LOGIN_HTML = "<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>Sign in · Arena Market Workspace</title>\n  <meta name=\"color-scheme\" content=\"light dark\" />\n  <link rel=\"stylesheet\" href=\"/login.css\" />\n</head>\n<body class=\"auth-page\">\n  <div class=\"auth-backdrop\" aria-hidden=\"true\"></div>\n\n  <header class=\"auth-topbar\">\n    <div class=\"auth-brand\">\n      <span class=\"brand-badge\" aria-hidden=\"true\">\n        <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"><path d=\"M3.5 7.2A2.2 2.2 0 0 1 5.7 5h3.6l2 2.2h7a2.2 2.2 0 0 1 2.2 2.2v7.4a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2V7.2Z\"/></svg>\n      </span>\n      <span class=\"brand-name\">Arena Market Workspace</span>\n    </div>\n    <button class=\"auth-theme-btn\" id=\"authThemeBtn\" type=\"button\" title=\"Switch light / dark theme\" aria-label=\"Switch light or dark theme\">\n      <svg id=\"authIconMoon\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\">\n        <path d=\"M15.2 12.6A6 6 0 0 1 7.4 4.8a6.2 6.2 0 1 0 7.8 7.8Z\" stroke-linejoin=\"round\"/>\n      </svg>\n      <svg id=\"authIconSun\" class=\"hidden\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\">\n        <circle cx=\"10\" cy=\"10\" r=\"3.6\"/>\n        <path d=\"M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4\" stroke-linecap=\"round\"/>\n      </svg>\n    </button>\n  </header>\n\n  <main class=\"auth-main\">\n    <section class=\"auth-card\" aria-labelledby=\"authTitle\">\n      <div class=\"auth-card-head\">\n        <div class=\"auth-logo\" aria-hidden=\"true\">\n          <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"><path d=\"M3.5 7.2A2.2 2.2 0 0 1 5.7 5h3.6l2 2.2h7a2.2 2.2 0 0 1 2.2 2.2v7.4a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2V7.2Z\"/></svg>\n        </div>\n        <h1 id=\"authTitle\">Welcome back</h1>\n        <p id=\"authSubtitle\">Sign in to open your Arena Market Workspace.</p>\n      </div>\n\n      <div class=\"auth-tabs\" role=\"tablist\" aria-label=\"Account access\">\n        <button class=\"auth-tab active\" id=\"tabLogin\" type=\"button\" role=\"tab\" aria-selected=\"true\" aria-controls=\"authForm\" data-mode=\"login\">Sign in</button>\n        <button class=\"auth-tab\" id=\"tabSignup\" type=\"button\" role=\"tab\" aria-selected=\"false\" aria-controls=\"authForm\" data-mode=\"signup\">Create account</button>\n      </div>\n\n      <div class=\"auth-alert hidden\" id=\"authAlert\" role=\"alert\" aria-live=\"polite\"></div>\n\n      <div class=\"auth-resend hidden\" id=\"authResendRow\">\n        <span id=\"authResendHint\">Didn’t get the email?</span>\n        <button type=\"button\" class=\"auth-link-btn\" id=\"btnResend\">Resend verification email</button>\n      </div>\n\n      <form id=\"authForm\" novalidate autocomplete=\"on\">\n        <div class=\"auth-field hidden\" id=\"fieldName\">\n          <label for=\"inputName\">Display name</label>\n          <input id=\"inputName\" name=\"name\" type=\"text\" autocomplete=\"name\" placeholder=\"e.g. Alex\" maxlength=\"60\" />\n        </div>\n        <div class=\"auth-field\">\n          <label for=\"inputEmail\">Email</label>\n          <input id=\"inputEmail\" name=\"email\" type=\"email\" autocomplete=\"email\" placeholder=\"you@example.com\" required />\n        </div>\n        <div class=\"auth-field\">\n          <label for=\"inputPassword\">Password</label>\n          <div class=\"auth-password-wrap\">\n            <input id=\"inputPassword\" name=\"password\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Your password\" required />\n            <button type=\"button\" class=\"auth-eye\" id=\"btnTogglePassword\" aria-label=\"Show password\" title=\"Show password\">\n              <svg class=\"eye-open\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2.2 10s2.9-4.8 7.8-4.8S17.8 10 17.8 10s-2.9 4.8-7.8 4.8S2.2 10 2.2 10Z\"/><circle cx=\"10\" cy=\"10\" r=\"2.2\"/></svg>\n              <svg class=\"eye-closed hidden\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3.2 3.2l13.6 13.6M8.3 5.4A8 8 0 0 1 10 5.2c4.9 0 7.8 4.8 7.8 4.8a13.6 13.6 0 0 1-2.6 3.1M12.4 14.4A8 8 0 0 1 10 14.8C5.1 14.8 2.2 10 2.2 10a13.7 13.7 0 0 1 3-3.4\"/></svg>\n            </button>\n          </div>\n          <p class=\"auth-hint hidden\" id=\"passwordHint\">Use at least 8 characters.</p>\n        </div>\n        <button type=\"submit\" class=\"auth-submit\" id=\"authSubmit\">\n          <span class=\"auth-spinner hidden\" id=\"authSpinner\" aria-hidden=\"true\"></span>\n          <span id=\"authSubmitLabel\">Sign in</span>\n        </button>\n      </form>\n\n      <p class=\"auth-foot\">\n        <svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M10 2.5 4 5v4.6c0 3.7 2.5 6.4 6 7.9 3.5-1.5 6-4.2 6-7.9V5l-6-2.5Z\"/><path d=\"m7.5 10 1.8 1.8 3.4-3.6\"/></svg>\n        <span>Accounts, preferences &amp; activity are stored securely in Supabase.</span>\n      </p>\n    </section>\n  </main>\n\n  <script src=\"/login.js\" type=\"module\"></script>\n</body>\n</html>\n";
 const LOGIN_CSS = "/* Sign in / Create account page — shares Media Vid's light & dark palette */\n\n:root,\n[data-theme=\"light\"] {\n  --bg-page: #eef2f7;\n  --bg-card: #ffffff;\n  --bg-input: #ffffff;\n  --bg-chrome: #f3f5f8;\n  --bg-hover: rgba(15, 23, 42, 0.05);\n  --tab-active-bg: #ffffff;\n  --text-primary: #181c24;\n  --text-secondary: #525c6d;\n  --text-muted: #768094;\n  --border-subtle: #e4e8ee;\n  --border-strong: #cfd6e0;\n  --accent: #0067c0;\n  --accent-hover: #0057a3;\n  --accent-contrast: #ffffff;\n  --accent-soft: rgba(0, 103, 192, 0.12);\n  --danger: #c42b30;\n  --danger-bg: rgba(209, 52, 56, 0.09);\n  --danger-border: rgba(209, 52, 56, 0.3);\n  --success: #0b6e40;\n  --success-bg: rgba(16, 160, 90, 0.11);\n  --success-border: rgba(16, 160, 90, 0.35);\n  --card-shadow: 0 24px 64px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.06);\n  --focus-ring: 0 0 0 3px rgba(0, 103, 192, 0.2);\n}\n\n[data-theme=\"dark\"] {\n  --bg-page: #14161b;\n  --bg-card: #1f2229;\n  --bg-input: #232730;\n  --bg-chrome: #181b21;\n  --bg-hover: rgba(255, 255, 255, 0.06);\n  --tab-active-bg: #2b303b;\n  --text-primary: #f1f3f7;\n  --text-secondary: #a7b0c0;\n  --text-muted: #7d879b;\n  --border-subtle: rgba(255, 255, 255, 0.075);\n  --border-strong: rgba(255, 255, 255, 0.16);\n  --accent: #4cc2ff;\n  --accent-hover: #73ceff;\n  --accent-contrast: #06121e;\n  --accent-soft: rgba(76, 194, 255, 0.14);\n  --danger: #ff7b7f;\n  --danger-bg: rgba(255, 107, 111, 0.12);\n  --danger-border: rgba(255, 107, 111, 0.36);\n  --success: #4cd995;\n  --success-bg: rgba(76, 217, 149, 0.12);\n  --success-border: rgba(76, 217, 149, 0.34);\n  --card-shadow: 0 28px 72px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);\n  --focus-ring: 0 0 0 3px rgba(76, 194, 255, 0.26);\n}\n\n* {\n  box-sizing: border-box;\n}\n\n.hidden {\n  display: none !important;\n}\n\nhtml,\nbody {\n  min-height: 100%;\n}\n\n.auth-page {\n  margin: 0;\n  min-height: 100vh;\n  display: flex;\n  flex-direction: column;\n  position: relative;\n  overflow-x: hidden;\n  background: var(--bg-page);\n  color: var(--text-primary);\n  font-family: \"Segoe UI Variable Text\", \"Segoe UI\", system-ui, -apple-system, \"Helvetica Neue\", Arial, sans-serif;\n  -webkit-font-smoothing: antialiased;\n  text-rendering: optimizeLegibility;\n}\n\n.auth-backdrop {\n  position: fixed;\n  inset: 0;\n  pointer-events: none;\n  background:\n    radial-gradient(900px 540px at 10% -10%, rgba(0, 103, 192, 0.17), transparent 62%),\n    radial-gradient(760px 480px at 96% 6%, rgba(76, 194, 255, 0.18), transparent 60%),\n    radial-gradient(720px 540px at 50% 116%, rgba(0, 103, 192, 0.1), transparent 66%);\n}\n\n[data-theme=\"dark\"] .auth-backdrop {\n  background:\n    radial-gradient(900px 560px at 10% -10%, rgba(76, 194, 255, 0.16), transparent 62%),\n    radial-gradient(760px 500px at 96% 6%, rgba(126, 96, 255, 0.16), transparent 60%),\n    radial-gradient(720px 540px at 50% 116%, rgba(76, 194, 255, 0.08), transparent 66%);\n}\n\n/* Top bar */\n.auth-topbar {\n  position: relative;\n  z-index: 1;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 16px 22px;\n}\n\n.auth-brand {\n  display: inline-flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.brand-badge {\n  width: 30px;\n  height: 30px;\n  border-radius: 8px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  color: #ffffff;\n  background: linear-gradient(135deg, #0a74d4, #3aa8ff);\n  box-shadow: 0 4px 12px rgba(0, 103, 192, 0.28);\n}\n\n.brand-badge svg {\n  width: 18px;\n  height: 18px;\n}\n\n.brand-name {\n  font-size: 13.5px;\n  font-weight: 650;\n  letter-spacing: 0.01em;\n  color: var(--text-primary);\n}\n\n.auth-theme-btn {\n  width: 34px;\n  height: 34px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  border: 1px solid transparent;\n  border-radius: 8px;\n  background: transparent;\n  color: var(--text-primary);\n  cursor: pointer;\n  transition: background 0.12s ease;\n}\n\n.auth-theme-btn:hover {\n  background: var(--bg-hover);\n}\n\n.auth-theme-btn svg {\n  width: 18px;\n  height: 18px;\n}\n\n/* Card */\n.auth-main {\n  position: relative;\n  z-index: 1;\n  flex: 1;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 12px 16px 48px;\n}\n\n.auth-card {\n  width: min(414px, 100%);\n  background: var(--bg-card);\n  border: 1px solid var(--border-subtle);\n  border-radius: 18px;\n  padding: 30px 28px 22px;\n  box-shadow: var(--card-shadow);\n}\n\n.auth-card-head {\n  text-align: center;\n}\n\n.auth-logo {\n  width: 54px;\n  height: 54px;\n  margin: 0 auto 14px;\n  border-radius: 15px;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: #ffffff;\n  background: linear-gradient(135deg, #0a74d4, #3aa8ff);\n  box-shadow: 0 10px 24px rgba(0, 103, 192, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.28);\n}\n\n.auth-logo svg {\n  width: 28px;\n  height: 28px;\n}\n\n.auth-card h1 {\n  margin: 0;\n  font-size: 23px;\n  font-weight: 650;\n  letter-spacing: -0.01em;\n  color: var(--text-primary);\n}\n\n.auth-card-head p {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 1.45;\n  color: var(--text-secondary);\n}\n\n/* Segmented tabs */\n.auth-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  padding: 4px;\n  margin: 20px 0 16px;\n  background: var(--bg-chrome);\n  border: 1px solid var(--border-subtle);\n  border-radius: 10px;\n}\n\n.auth-tab {\n  height: 34px;\n  border: none;\n  border-radius: 7px;\n  background: transparent;\n  color: var(--text-secondary);\n  font: inherit;\n  font-size: 13px;\n  font-weight: 600;\n  cursor: pointer;\n  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;\n}\n\n.auth-tab:hover:not(.active) {\n  color: var(--text-primary);\n}\n\n.auth-tab.active {\n  background: var(--tab-active-bg);\n  color: var(--text-primary);\n  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);\n}\n\n.auth-tab:focus-visible {\n  outline: 2px solid var(--accent);\n  outline-offset: 1px;\n}\n\n/* Alert */\n.auth-alert {\n  margin-bottom: 14px;\n  padding: 9px 11px;\n  border-radius: 8px;\n  font-size: 12.5px;\n  line-height: 1.45;\n  border: 1px solid transparent;\n}\n\n.auth-alert.error {\n  background: var(--danger-bg);\n  border-color: var(--danger-border);\n  color: var(--danger);\n}\n\n.auth-alert.success {\n  background: var(--success-bg);\n  border-color: var(--success-border);\n  color: var(--success);\n}\n\n/* Resend verification email row */\n.auth-resend {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 4px 10px;\n  margin: -4px 0 14px;\n  padding: 8px 11px;\n  border: 1px dashed var(--border-strong);\n  border-radius: 8px;\n  font-size: 12.5px;\n  line-height: 1.4;\n  color: var(--text-secondary);\n}\n\n.auth-link-btn {\n  border: none;\n  background: transparent;\n  padding: 0;\n  font: inherit;\n  font-weight: 650;\n  color: var(--accent);\n  cursor: pointer;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n}\n\n.auth-link-btn:hover:not(:disabled) {\n  color: var(--accent-hover);\n}\n\n.auth-link-btn:focus-visible {\n  outline: 2px solid var(--accent);\n  outline-offset: 2px;\n  border-radius: 3px;\n}\n\n.auth-link-btn:disabled {\n  opacity: 0.65;\n  cursor: default;\n}\n\n/* Fields */\n.auth-field {\n  margin-bottom: 14px;\n}\n\n.auth-field label {\n  display: block;\n  margin-bottom: 6px;\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--text-primary);\n}\n\n.auth-field input {\n  width: 100%;\n  height: 40px;\n  padding: 0 12px;\n  border: 1px solid var(--border-strong);\n  border-radius: 8px;\n  background: var(--bg-input);\n  color: var(--text-primary);\n  font: inherit;\n  font-size: 13.5px;\n  transition: border-color 0.14s ease, box-shadow 0.14s ease;\n}\n\n.auth-field input::placeholder {\n  color: var(--text-muted);\n}\n\n.auth-field input:focus {\n  outline: none;\n  border-color: var(--accent);\n  box-shadow: var(--focus-ring);\n}\n\n.auth-password-wrap {\n  position: relative;\n}\n\n.auth-password-wrap input {\n  padding-right: 44px;\n}\n\n.auth-eye {\n  position: absolute;\n  top: 50%;\n  right: 4px;\n  transform: translateY(-50%);\n  width: 32px;\n  height: 32px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  border: none;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-muted);\n  cursor: pointer;\n}\n\n.auth-eye:hover {\n  background: var(--bg-hover);\n  color: var(--text-primary);\n}\n\n.auth-eye svg {\n  width: 18px;\n  height: 18px;\n}\n\n.auth-hint {\n  margin: 6px 2px 0;\n  font-size: 11.5px;\n  color: var(--text-muted);\n}\n\n/* Submit */\n.auth-submit {\n  width: 100%;\n  height: 42px;\n  margin-top: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  border: none;\n  border-radius: 9px;\n  background: var(--accent);\n  color: var(--accent-contrast);\n  font: inherit;\n  font-size: 13.5px;\n  font-weight: 650;\n  cursor: pointer;\n  transition: background 0.14s ease, transform 0.08s ease, opacity 0.14s ease;\n}\n\n.auth-submit:hover:not(:disabled) {\n  background: var(--accent-hover);\n}\n\n.auth-submit:active:not(:disabled) {\n  transform: scale(0.99);\n}\n\n.auth-submit:focus-visible {\n  outline: 2px solid var(--accent);\n  outline-offset: 2px;\n}\n\n.auth-submit:disabled {\n  opacity: 0.72;\n  cursor: default;\n}\n\n.auth-spinner {\n  width: 15px;\n  height: 15px;\n  border: 2px solid currentColor;\n  border-right-color: transparent;\n  border-radius: 50%;\n  animation: auth-spin 0.7s linear infinite;\n}\n\n@keyframes auth-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.auth-foot {\n  display: flex;\n  align-items: flex-start;\n  gap: 7px;\n  margin: 18px 0 0;\n  padding-top: 14px;\n  border-top: 1px solid var(--border-subtle);\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--text-muted);\n}\n\n.auth-foot svg {\n  flex-shrink: 0;\n  width: 15px;\n  height: 15px;\n  margin-top: 1px;\n}\n\n@media (max-width: 440px) {\n  .auth-topbar {\n    padding: 12px 14px;\n  }\n  .auth-main {\n    padding: 6px 12px 32px;\n    align-items: flex-start;\n  }\n  .auth-card {\n    padding: 24px 18px 18px;\n    border-radius: 16px;\n  }\n  .auth-card h1 {\n    font-size: 21px;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .auth-spinner {\n    animation-duration: 1.6s;\n  }\n  .auth-tab,\n  .auth-submit,\n  .auth-field input {\n    transition: none;\n  }\n}\n";
-const LOGIN_JS = "// Arena Market Workspace — Sign in / Create account (Supabase Auth through /api/auth/*)\n\nconst $ = (id) => document.getElementById(id);\n\nconst alertBox = $('authAlert');\nconst resendRow = $('authResendRow');\nconst resendHint = $('authResendHint');\nconst btnResend = $('btnResend');\nconst form = $('authForm');\nconst tabLogin = $('tabLogin');\nconst tabSignup = $('tabSignup');\nconst fieldName = $('fieldName');\nconst inputName = $('inputName');\nconst inputEmail = $('inputEmail');\nconst inputPassword = $('inputPassword');\nconst passwordHint = $('passwordHint');\nconst submitBtn = $('authSubmit');\nconst submitLabel = $('authSubmitLabel');\nconst spinner = $('authSpinner');\nconst togglePw = $('btnTogglePassword');\nconst themeBtn = $('authThemeBtn');\n\nconst PASSWORD_MIN = 8;\nconst params = new URLSearchParams(location.search);\n\nfunction sanitizeNext(raw) {\n  if (!raw || typeof raw !== 'string') return '/';\n  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) return '/';\n  return raw;\n}\n\nconst nextUrl = sanitizeNext(params.get('next'));\nlet mode = params.get('mode') === 'signup' ? 'signup' : 'login';\nlet busy = false;\nlet resendBusy = false;\nlet resendEmail = ''; // set after a sign-up / unconfirmed sign-in, otherwise the typed email is used\n\nfunction showResend(email, hint) {\n  resendEmail = email || '';\n  resendHint.textContent = hint || 'Didn’t get the email?';\n  resendRow.classList.remove('hidden');\n  btnResend.disabled = false;\n  btnResend.textContent = 'Resend verification email';\n}\n\nfunction hideResend() {\n  resendEmail = '';\n  resendRow.classList.add('hidden');\n}\n\n// Display preferences stored on this device, carried into new accounts\nfunction localPreferences() {\n  const sf = localStorage.getItem('explorer_sort_field');\n  return {\n    theme: localStorage.getItem('explorer_theme') === 'dark' ? 'dark' : 'light',\n    viewMode: localStorage.getItem('explorer_view') === 'details' ? 'details' : 'grid',\n    sortField: ['name', 'mtimeMs', 'size', 'typeLabel'].includes(sf) ? sf : 'name',\n    sortAsc: localStorage.getItem('explorer_sort_asc') !== 'false',\n    inspectorOpen: localStorage.getItem('explorer_inspector') !== 'false',\n  };\n}\n\nfunction showAlert(message, kind = 'error') {\n  if (!message) {\n    alertBox.className = 'auth-alert hidden';\n    alertBox.textContent = '';\n    return;\n  }\n  alertBox.className = `auth-alert ${kind}`;\n  alertBox.textContent = message;\n}\n\nfunction setMode(next, { keepAlert = false } = {}) {\n  mode = next === 'signup' ? 'signup' : 'login';\n  const isSignup = mode === 'signup';\n\n  tabLogin.classList.toggle('active', !isSignup);\n  tabSignup.classList.toggle('active', isSignup);\n  tabLogin.setAttribute('aria-selected', String(!isSignup));\n  tabSignup.setAttribute('aria-selected', String(isSignup));\n\n  fieldName.classList.toggle('hidden', !isSignup);\n  passwordHint.classList.toggle('hidden', !isSignup);\n\n  $('authTitle').textContent = isSignup ? 'Create your account' : 'Welcome back';\n  $('authSubtitle').textContent = isSignup\n    ? 'Sign up to start using Arena Market Workspace on any device.'\n    : 'Sign in to open your Arena Market Workspace.';\n  submitLabel.textContent = isSignup ? 'Create account' : 'Sign in';\n  inputPassword.setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');\n  inputPassword.placeholder = isSignup ? `At least ${PASSWORD_MIN} characters` : 'Your password';\n  document.title = `${isSignup ? 'Create account' : 'Sign in'} · Arena Market Workspace`;\n\n  if (!keepAlert) {\n    showAlert('');\n    hideResend();\n  }\n}\n\nfunction setBusy(next) {\n  busy = next;\n  submitBtn.disabled = next;\n  spinner.classList.toggle('hidden', !next);\n  if (next) {\n    submitLabel.textContent = mode === 'signup' ? 'Creating account…' : 'Signing in…';\n  } else {\n    submitLabel.textContent = mode === 'signup' ? 'Create account' : 'Sign in';\n  }\n}\n\ntabLogin.addEventListener('click', () => {\n  if (busy) return;\n  setMode('login');\n  inputEmail.focus();\n});\n\ntabSignup.addEventListener('click', () => {\n  if (busy) return;\n  setMode('signup');\n  inputName.focus();\n});\n\ntogglePw.addEventListener('click', () => {\n  const show = inputPassword.type === 'password';\n  inputPassword.type = show ? 'text' : 'password';\n  togglePw.setAttribute('aria-label', show ? 'Hide password' : 'Show password');\n  togglePw.title = show ? 'Hide password' : 'Show password';\n  togglePw.querySelector('.eye-open').classList.toggle('hidden', show);\n  togglePw.querySelector('.eye-closed').classList.toggle('hidden', !show);\n  inputPassword.focus();\n});\n\nform.addEventListener('submit', async (e) => {\n  e.preventDefault();\n  if (busy) return;\n\n  const email = inputEmail.value.trim();\n  const password = inputPassword.value;\n  const displayName = inputName.value.trim();\n\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {\n    showAlert('Enter a valid email address.');\n    inputEmail.focus();\n    return;\n  }\n  if (mode === 'signup' && password.length < PASSWORD_MIN) {\n    showAlert(`Password must be at least ${PASSWORD_MIN} characters.`);\n    inputPassword.focus();\n    return;\n  }\n  if (!password) {\n    showAlert('Enter your password.');\n    inputPassword.focus();\n    return;\n  }\n  if (mode === 'signup' && password.length > 128) {\n    showAlert('Password is too long (128 characters max).');\n    inputPassword.focus();\n    return;\n  }\n\n  showAlert('');\n  setBusy(true);\n  try {\n    const res = await fetch(`/api/auth/${mode === 'signup' ? 'signup' : 'login'}`, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify(mode === 'signup' ? { email, password, displayName, preferences: localPreferences() } : { email, password }),\n    });\n    const data = await res.json().catch(() => ({}));\n\n    if (res.ok && data.ok) {\n      if (data.needsConfirmation) {\n        setBusy(false);\n        setMode('login', { keepAlert: true });\n        showAlert(data.message || 'Account created. Check your email for the verification link, then sign in.', 'success');\n        showResend(email);\n        inputPassword.value = '';\n        inputPassword.focus();\n        return;\n      }\n      submitLabel.textContent = mode === 'signup' ? 'Account created — opening…' : 'Signed in — opening…';\n      location.replace(nextUrl);\n      return;\n    }\n\n    showAlert(data.error || (res.status === 429\n      ? 'Too many attempts. Please wait a moment and try again.'\n      : 'Something went wrong. Please try again.'));\n    if (data.code === 'EMAIL_NOT_CONFIRMED') showResend(email);\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.');\n  }\n  setBusy(false);\n});\n\n// Ask Supabase to resend the sign-up verification email\nbtnResend.addEventListener('click', async () => {\n  if (resendBusy) return;\n  const email = (resendEmail || inputEmail.value.trim()).toLowerCase();\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {\n    showAlert('Enter your email address above, then request a new verification email.');\n    inputEmail.focus();\n    return;\n  }\n  resendBusy = true;\n  btnResend.disabled = true;\n  btnResend.textContent = 'Sending…';\n  try {\n    const res = await fetch('/api/auth/resend', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ email }),\n    });\n    const data = await res.json().catch(() => ({}));\n    if (res.ok && data.ok) {\n      resendEmail = email;\n      showAlert(data.message || 'If that account is waiting for email verification, a new link is on its way.', 'success');\n    } else {\n      showAlert(data.error || 'Could not send the verification email right now. Please try again.');\n    }\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.');\n  }\n  resendBusy = false;\n  btnResend.disabled = false;\n  btnResend.textContent = 'Resend verification email';\n});\n\n// Outcome of clicking a verification link that could not sign the user in\nfunction handleVerifyResult() {\n  const verify = params.get('verify');\n  if (!verify) return;\n  if (verify === 'expired') {\n    showAlert('This verification link has expired. Sign in to request a new verification email.', 'error');\n    showResend('', 'Need a new link?');\n  } else if (verify === 'missing') {\n    showAlert('This verification link is incomplete. Request a new verification email below.', 'error');\n    showResend('', 'Need a new link?');\n  } else {\n    showAlert('This verification link is invalid or has already been used. Sign in to request a new one.', 'error');\n    showResend('', 'Need a new link?');\n  }\n  // Drop ?verify=… so a refresh does not repeat the message\n  if (history.replaceState) {\n    const rest = new URLSearchParams(params);\n    rest.delete('verify');\n    const qs = rest.toString();\n    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);\n  }\n}\n\n// Supabase's default confirmation email verifies on Supabase and redirects here\n// with the session in the URL fragment (#access_token=…&refresh_token=…), or an\n// #error=… when the link is invalid or already used. Exchange the tokens for our\n// HttpOnly cookie and open the app; never leave them sitting in the address bar.\nconst hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));\nconst hashAccessToken = hashParams.get('access_token');\nconst hashRefreshToken = hashParams.get('refresh_token');\nconst hashError = hashParams.get('error') || hashParams.get('error_code');\n\nfunction clearAuthHash() {\n  if (!location.hash) return;\n  if (history.replaceState) history.replaceState(null, '', `${location.pathname}${location.search}`);\n}\n\nasync function completeEmailVerification(accessToken, refreshToken) {\n  showAlert('Verifying your email address…', 'success');\n  clearAuthHash();\n  try {\n    const res = await fetch('/api/auth/session', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({\n        accessToken,\n        refreshToken,\n        expiresIn: Number(hashParams.get('expires_in')) || undefined,\n      }),\n    });\n    const data = await res.json().catch(() => ({}));\n    if (res.ok && data.ok) {\n      showAlert('Email verified — opening Arena Market Workspace…', 'success');\n      location.replace(nextUrl);\n      return;\n    }\n    showAlert(data.error || 'This verification link is invalid or has expired. Sign in to request a new one.', 'error');\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.', 'error');\n  }\n  showResend('', 'Need a new link?');\n}\n\n// Theme: shares the explorer_theme preference with Media Vid\nfunction applyTheme(theme) {\n  document.documentElement.setAttribute('data-theme', theme);\n  $('authIconMoon').classList.toggle('hidden', theme === 'dark');\n  $('authIconSun').classList.toggle('hidden', theme === 'light');\n}\n\nlet theme = localStorage.getItem('explorer_theme') === 'dark' ? 'dark' : 'light';\napplyTheme(theme);\nthemeBtn.addEventListener('click', () => {\n  theme = theme === 'light' ? 'dark' : 'light';\n  localStorage.setItem('explorer_theme', theme);\n  applyTheme(theme);\n});\n\nsetMode(mode);\nif (hashError) {\n  const desc = `${hashParams.get('error_code') || ''} ${hashParams.get('error_description') || ''}`.toLowerCase();\n  showAlert(\n    desc.includes('expired') || desc.includes('invalid') || desc.includes('otp')\n      ? 'This verification link has expired or has already been used. Sign in to request a new one.'\n      : 'This verification link could not be completed. Sign in to request a new one.',\n    'error'\n  );\n  showResend('', 'Need a new link?');\n  clearAuthHash();\n} else if (hashAccessToken && hashRefreshToken) {\n  completeEmailVerification(hashAccessToken, hashRefreshToken);\n} else {\n  handleVerifyResult();\n  if (mode === 'signup') inputName.focus();\n  else inputEmail.focus();\n}\n";
+const LOGIN_JS = "// Arena Market Workspace — Sign in / Create account (Supabase Auth through /api/auth/*)\n\nconst $ = (id) => document.getElementById(id);\n\nconst alertBox = $('authAlert');\nconst resendRow = $('authResendRow');\nconst resendHint = $('authResendHint');\nconst btnResend = $('btnResend');\nconst form = $('authForm');\nconst tabLogin = $('tabLogin');\nconst tabSignup = $('tabSignup');\nconst fieldName = $('fieldName');\nconst inputName = $('inputName');\nconst inputEmail = $('inputEmail');\nconst inputPassword = $('inputPassword');\nconst passwordHint = $('passwordHint');\nconst submitBtn = $('authSubmit');\nconst submitLabel = $('authSubmitLabel');\nconst spinner = $('authSpinner');\nconst togglePw = $('btnTogglePassword');\nconst themeBtn = $('authThemeBtn');\n\nconst PASSWORD_MIN = 8;\nconst params = new URLSearchParams(location.search);\n\nconst SESSION_TOKEN_KEY = 'me_session_token';\nconst AUTORESTORE_GUARD_KEY = 'me_autorestore_at';\n\nfunction loginStores() {\n  const stores = [];\n  try { const s = window.sessionStorage; if (s) stores.push(s); } catch {}\n  try { const s = window.localStorage; if (s) stores.push(s); } catch {}\n  return stores;\n}\n\nfunction readLocal(key) {\n  try { return window.localStorage.getItem(key); } catch { return null; }\n}\n\nfunction writeLocal(key, value) {\n  try { window.localStorage.setItem(key, value); } catch {}\n}\n\nfunction readStoredToken() {\n  for (const store of loginStores()) {\n    try {\n      const value = store.getItem(SESSION_TOKEN_KEY);\n      if (value) return value;\n    } catch {}\n  }\n  return '';\n}\n\nfunction storeToken(token) {\n  const value = String(token || '');\n  for (const store of loginStores()) {\n    try {\n      if (value) store.setItem(SESSION_TOKEN_KEY, value);\n      else store.removeItem(SESSION_TOKEN_KEY);\n    } catch {}\n  }\n}\n\nfunction tokenizedUrl(url, token) {\n  if (!token) return url;\n  return url + (url.includes('?') ? '&' : '?') + '_st=' + encodeURIComponent(token);\n}\n\n// After signing in, always open the main page. The handoff code is a short-lived\n// one-time code; the session token is stored by this page for the app's API calls.\nfunction mainPageTarget(data, fallbackToken) {\n  if (data && data.handoff) return '/?_h=' + encodeURIComponent(data.handoff);\n  const token = (data && data.sessionToken) || fallbackToken;\n  return token ? '/?_st=' + encodeURIComponent(token) : '/';\n}\nlet mode = params.get('mode') === 'signup' ? 'signup' : 'login';\nlet busy = false;\nlet resendBusy = false;\nlet resendEmail = ''; // set after a sign-up / unconfirmed sign-in, otherwise the typed email is used\n\nfunction showResend(email, hint) {\n  resendEmail = email || '';\n  resendHint.textContent = hint || 'Didn’t get the email?';\n  resendRow.classList.remove('hidden');\n  btnResend.disabled = false;\n  btnResend.textContent = 'Resend verification email';\n}\n\nfunction hideResend() {\n  resendEmail = '';\n  resendRow.classList.add('hidden');\n}\n\n// Display preferences stored on this device, carried into new accounts\nfunction localPreferences() {\n  const sf = readLocal('explorer_sort_field');\n  return {\n    theme: readLocal('explorer_theme') === 'dark' ? 'dark' : 'light',\n    viewMode: readLocal('explorer_view') === 'details' ? 'details' : 'grid',\n    sortField: ['name', 'mtimeMs', 'size', 'typeLabel'].includes(sf) ? sf : 'name',\n    sortAsc: readLocal('explorer_sort_asc') !== 'false',\n    inspectorOpen: readLocal('explorer_inspector') !== 'false',\n  };\n}\n\nfunction showAlert(message, kind = 'error') {\n  if (!message) {\n    alertBox.className = 'auth-alert hidden';\n    alertBox.textContent = '';\n    return;\n  }\n  alertBox.className = `auth-alert ${kind}`;\n  alertBox.textContent = message;\n}\n\nfunction setMode(next, { keepAlert = false } = {}) {\n  mode = next === 'signup' ? 'signup' : 'login';\n  const isSignup = mode === 'signup';\n\n  tabLogin.classList.toggle('active', !isSignup);\n  tabSignup.classList.toggle('active', isSignup);\n  tabLogin.setAttribute('aria-selected', String(!isSignup));\n  tabSignup.setAttribute('aria-selected', String(isSignup));\n\n  fieldName.classList.toggle('hidden', !isSignup);\n  passwordHint.classList.toggle('hidden', !isSignup);\n\n  $('authTitle').textContent = isSignup ? 'Create your account' : 'Welcome back';\n  $('authSubtitle').textContent = isSignup\n    ? 'Sign up to start using Arena Market Workspace on any device.'\n    : 'Sign in to open your Arena Market Workspace.';\n  submitLabel.textContent = isSignup ? 'Create account' : 'Sign in';\n  inputPassword.setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');\n  inputPassword.placeholder = isSignup ? `At least ${PASSWORD_MIN} characters` : 'Your password';\n  document.title = `${isSignup ? 'Create account' : 'Sign in'} · Arena Market Workspace`;\n\n  if (!keepAlert) {\n    showAlert('');\n    hideResend();\n  }\n}\n\nfunction setBusy(next) {\n  busy = next;\n  submitBtn.disabled = next;\n  spinner.classList.toggle('hidden', !next);\n  if (next) {\n    submitLabel.textContent = mode === 'signup' ? 'Creating account…' : 'Signing in…';\n  } else {\n    submitLabel.textContent = mode === 'signup' ? 'Create account' : 'Sign in';\n  }\n}\n\ntabLogin.addEventListener('click', () => {\n  if (busy) return;\n  setMode('login');\n  inputEmail.focus();\n});\n\ntabSignup.addEventListener('click', () => {\n  if (busy) return;\n  setMode('signup');\n  inputName.focus();\n});\n\ntogglePw.addEventListener('click', () => {\n  const show = inputPassword.type === 'password';\n  inputPassword.type = show ? 'text' : 'password';\n  togglePw.setAttribute('aria-label', show ? 'Hide password' : 'Show password');\n  togglePw.title = show ? 'Hide password' : 'Show password';\n  togglePw.querySelector('.eye-open').classList.toggle('hidden', show);\n  togglePw.querySelector('.eye-closed').classList.toggle('hidden', !show);\n  inputPassword.focus();\n});\n\nform.addEventListener('submit', async (e) => {\n  e.preventDefault();\n  if (busy) return;\n\n  const email = inputEmail.value.trim();\n  const password = inputPassword.value;\n  const displayName = inputName.value.trim();\n\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {\n    showAlert('Enter a valid email address.');\n    inputEmail.focus();\n    return;\n  }\n  if (mode === 'signup' && password.length < PASSWORD_MIN) {\n    showAlert(`Password must be at least ${PASSWORD_MIN} characters.`);\n    inputPassword.focus();\n    return;\n  }\n  if (!password) {\n    showAlert('Enter your password.');\n    inputPassword.focus();\n    return;\n  }\n  if (mode === 'signup' && password.length > 128) {\n    showAlert('Password is too long (128 characters max).');\n    inputPassword.focus();\n    return;\n  }\n\n  showAlert('');\n  setBusy(true);\n  try {\n    const res = await fetch(`/api/auth/${mode === 'signup' ? 'signup' : 'login'}`, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify(mode === 'signup' ? { email, password, displayName, preferences: localPreferences() } : { email, password }),\n    });\n    const data = await res.json().catch(() => ({}));\n\n    if (res.ok && data.ok) {\n      if (data.needsConfirmation) {\n        setBusy(false);\n        setMode('login', { keepAlert: true });\n        showAlert(data.message || 'Account created. Check your email for the verification link, then sign in.', 'success');\n        showResend(email);\n        inputPassword.value = '';\n        inputPassword.focus();\n        return;\n      }\n      if (data.sessionToken) storeToken(data.sessionToken);\n      submitLabel.textContent = mode === 'signup' ? 'Account created — opening…' : 'Signed in — opening…';\n      location.replace(mainPageTarget(data, data.sessionToken));\n      return;\n    }\n\n    showAlert(data.error || (res.status === 429\n      ? 'Too many attempts. Please wait a moment and try again.'\n      : 'Something went wrong. Please try again.'));\n    if (data.code === 'EMAIL_NOT_CONFIRMED') showResend(email);\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.');\n  }\n  setBusy(false);\n});\n\n// Ask Supabase to resend the sign-up verification email\nbtnResend.addEventListener('click', async () => {\n  if (resendBusy) return;\n  const email = (resendEmail || inputEmail.value.trim()).toLowerCase();\n  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {\n    showAlert('Enter your email address above, then request a new verification email.');\n    inputEmail.focus();\n    return;\n  }\n  resendBusy = true;\n  btnResend.disabled = true;\n  btnResend.textContent = 'Sending…';\n  try {\n    const res = await fetch('/api/auth/resend', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ email }),\n    });\n    const data = await res.json().catch(() => ({}));\n    if (res.ok && data.ok) {\n      resendEmail = email;\n      showAlert(data.message || 'If that account is waiting for email verification, a new link is on its way.', 'success');\n    } else {\n      showAlert(data.error || 'Could not send the verification email right now. Please try again.');\n    }\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.');\n  }\n  resendBusy = false;\n  btnResend.disabled = false;\n  btnResend.textContent = 'Resend verification email';\n});\n\n// Outcome of clicking a verification link that could not sign the user in\nfunction handleVerifyResult() {\n  const verify = params.get('verify');\n  if (!verify) return;\n  if (verify === 'expired') {\n    showAlert('This verification link has expired. Sign in to request a new verification email.', 'error');\n    showResend('', 'Need a new link?');\n  } else if (verify === 'missing') {\n    showAlert('This verification link is incomplete. Request a new verification email below.', 'error');\n    showResend('', 'Need a new link?');\n  } else {\n    showAlert('This verification link is invalid or has already been used. Sign in to request a new one.', 'error');\n    showResend('', 'Need a new link?');\n  }\n  // Drop ?verify=… so a refresh does not repeat the message\n  if (history.replaceState) {\n    const rest = new URLSearchParams(params);\n    rest.delete('verify');\n    const qs = rest.toString();\n    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);\n  }\n}\n\n// Supabase's default confirmation email verifies on Supabase and redirects here\n// with the session in the URL fragment (#access_token=…&refresh_token=…), or an\n// #error=… when the link is invalid or already used. Exchange the tokens for our\n// HttpOnly cookie and open the app; never leave them sitting in the address bar.\nconst hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));\nconst hashAccessToken = hashParams.get('access_token');\nconst hashRefreshToken = hashParams.get('refresh_token');\nconst hashError = hashParams.get('error') || hashParams.get('error_code');\n\nfunction clearAuthHash() {\n  if (!location.hash) return;\n  if (history.replaceState) history.replaceState(null, '', `${location.pathname}${location.search}`);\n}\n\nasync function completeEmailVerification(accessToken, refreshToken) {\n  showAlert('Verifying your email address…', 'success');\n  clearAuthHash();\n  try {\n    const res = await fetch('/api/auth/session', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({\n        accessToken,\n        refreshToken,\n        expiresIn: Number(hashParams.get('expires_in')) || undefined,\n      }),\n    });\n    const data = await res.json().catch(() => ({}));\n    if (res.ok && data.ok) {\n      if (data.sessionToken) storeToken(data.sessionToken);\n      showAlert('Email verified — opening Arena Market Workspace…', 'success');\n      location.replace(mainPageTarget(data, data.sessionToken));\n      return;\n    }\n    showAlert(data.error || 'This verification link is invalid or has expired. Sign in to request a new one.', 'error');\n  } catch {\n    showAlert('Could not reach the server. Check your connection and try again.', 'error');\n  }\n  showResend('', 'Need a new link?');\n}\n\n// Theme: shares the explorer_theme preference with Media Vid\nfunction applyTheme(theme) {\n  document.documentElement.setAttribute('data-theme', theme);\n  $('authIconMoon').classList.toggle('hidden', theme === 'dark');\n  $('authIconSun').classList.toggle('hidden', theme === 'light');\n}\n\nlet theme = readLocal('explorer_theme') === 'dark' ? 'dark' : 'light';\napplyTheme(theme);\nthemeBtn.addEventListener('click', () => {\n  theme = theme === 'light' ? 'dark' : 'light';\n  writeLocal('explorer_theme', theme);\n  applyTheme(theme);\n});\n\n// Embedded previews/proxies may strip cookies. When this browser tab already\n// holds a session token, silently reopen the main page through a fresh handoff.\nasync function autoRestoreSession() {\n  let token = '';\n  try { token = readStoredToken(); } catch { return false; }\n  if (!token) return false;\n  try {\n    const last = Number(window.sessionStorage.getItem(AUTORESTORE_GUARD_KEY) || 0);\n    if (last && Date.now() - last < 4000) return false;\n  } catch {}\n  try {\n    const res = await fetch(tokenizedUrl('/api/auth/me?handoff=1', token), { cache: 'no-store' });\n    const data = await res.json().catch(() => ({}));\n    if (!res.ok || !data.user) {\n      if (res.status === 401) storeToken('');\n      return false;\n    }\n    const fresh = data.sessionToken || token;\n    storeToken(fresh);\n    try { window.sessionStorage.setItem(AUTORESTORE_GUARD_KEY, String(Date.now())); } catch {}\n    location.replace(mainPageTarget(data, fresh));\n    return true;\n  } catch {\n    return false;\n  }\n}\n\nsetMode(mode);\nif (hashError) {\n  const desc = `${hashParams.get('error_code') || ''} ${hashParams.get('error_description') || ''}`.toLowerCase();\n  showAlert(\n    desc.includes('expired') || desc.includes('invalid') || desc.includes('otp')\n      ? 'This verification link has expired or has already been used. Sign in to request a new one.'\n      : 'This verification link could not be completed. Sign in to request a new one.',\n    'error'\n  );\n  showResend('', 'Need a new link?');\n  clearAuthHash();\n} else if (hashAccessToken && hashRefreshToken) {\n  completeEmailVerification(hashAccessToken, hashRefreshToken);\n} else if (readStoredToken()) {\n  showAlert('Opening your Arena Market Workspace…', 'success');\n  autoRestoreSession().then((opened) => {\n    if (opened) return;\n    showAlert('');\n    handleVerifyResult();\n    if (mode === 'signup') inputName.focus();\n    else inputEmail.focus();\n  }, () => {\n    showAlert('');\n    handleVerifyResult();\n    if (mode === 'signup') inputName.focus();\n    else inputEmail.focus();\n  });\n} else {\n  handleVerifyResult();\n  if (mode === 'signup') inputName.focus();\n  else inputEmail.focus();\n}\n";
 
 const EMBEDDED_LOGIN_ASSETS = Object.freeze({
   '/login.html': { contentType: 'text/html; charset=utf-8', body: LOGIN_HTML },
@@ -681,9 +786,9 @@ export async function handlePublicAuthRoutes(req, res, urlObj) {
   if (method === 'POST' && pathname === '/api/auth/signup') { await handleAuthSignup(req, res); return true; }
   if (method === 'POST' && pathname === '/api/auth/login') { await handleAuthLogin(req, res); return true; }
   if (method === 'POST' && pathname === '/api/auth/resend') { await handleAuthResend(req, res); return true; }
-  if (method === 'POST' && pathname === '/api/auth/logout') { await handleAuthLogout(req, res); return true; }
+  if (method === 'POST' && pathname === '/api/auth/logout') { await handleAuthLogout(req, res, urlObj); return true; }
   if (method === 'POST' && pathname === '/api/auth/session') { await handleAuthSession(req, res); return true; }
-  if (method === 'GET' && pathname === '/api/auth/me') { await handleAuthMe(req, res); return true; }
+  if (method === 'GET' && pathname === '/api/auth/me') { await handleAuthMe(req, res, urlObj); return true; }
   // Target of the verification link when a custom email template points here
   if (method === 'GET' && pathname === '/auth/confirm') { await handleAuthConfirm(req, res, urlObj); return true; }
 
@@ -694,7 +799,7 @@ export async function handlePublicAuthRoutes(req, res, urlObj) {
       return true;
     }
     if (pathname === '/login.html') {
-      const existing = await resolveSession(req, res);
+      const existing = await resolveSession(req, res, urlObj);
       if (existing) {
         res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
         res.end();
@@ -712,11 +817,25 @@ export async function handlePublicAuthRoutes(req, res, urlObj) {
 // itself (302 to the login page for HTML navigations, 401 JSON for API/media
 // requests) and returns null. Every non-public route must pass through here.
 export async function authorizeRequest(req, res, urlObj) {
-  const auth = await resolveSession(req, res);
-  if (auth) return auth;
+  const auth = await resolveSession(req, res, urlObj);
+  const wantsHtml = (req.method === 'GET' || req.method === 'HEAD') && String(req.headers.accept || '').includes('text/html');
+  if (auth) {
+    // A browser navigation arriving from the login page carries a one-time
+    // handoff code. Swap it for the session token with one redirect, so the
+    // app receives its token from the URL and never depends on cookies or
+    // storage surviving between the login page and the app page.
+    if (auth.transport === 'handoff' && wantsHtml && urlObj.searchParams.has(SESSION_HANDOFF_PARAM)) {
+      const target = new URL(urlObj.href);
+      target.searchParams.delete(SESSION_HANDOFF_PARAM);
+      target.searchParams.set(SESSION_QUERY_PARAM, encodeSessionCookie(auth.session));
+      res.writeHead(302, { Location: `${target.pathname}${target.search}`, 'Cache-Control': 'no-store' });
+      res.end();
+      return null;
+    }
+    return auth;
+  }
 
   const pathname = urlObj.pathname;
-  const wantsHtml = (req.method === 'GET' || req.method === 'HEAD') && String(req.headers.accept || '').includes('text/html');
   if (wantsHtml && !pathname.startsWith('/api/')) {
     const nextParam = pathname === '/' || pathname === '/index.html' ? '' : `?next=${encodeURIComponent(pathname + urlObj.search)}`;
     res.writeHead(302, { Location: `/login.html${nextParam}`, 'Cache-Control': 'no-store' });
