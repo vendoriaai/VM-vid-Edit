@@ -1,6 +1,6 @@
 # Media Vid
 
-A zero-dependency Node.js local file & media hosting server styled after **Windows 11 File Explorer**.
+Arena.ai/agent plugin: A zero-dependency Node.js local file & media hosting server styled after **Windows 11 File Explorer**.
 
 ## Features
 - **Accounts (Supabase Auth + Postgres)**: Sign up / sign in, per-user Media Vid preferences synced across devices, and an activity log of auth events and vault changes.
