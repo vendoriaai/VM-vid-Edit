@@ -1,0 +1,13 @@
+{
+  "name": "media-vid",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Media Vid - zero-dependency local video, audio, and file hosting server with a modern Windows 11 Explorer UI",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

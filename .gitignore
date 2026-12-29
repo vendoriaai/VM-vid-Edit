@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Private runtime data - the user's vault and its backup manifest
+storage/
+.vault/
+
+# Local secrets - copy .env.example to .env and fill in locally (never commit .env)
+.env
+.env.*
+!.env.example
+
+# Private video projects / renders
+video-projects/
+
+# Logs, OS junk, editor/temp backups
+*.log
+logs/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+*.orig
+supabase/.temp/
