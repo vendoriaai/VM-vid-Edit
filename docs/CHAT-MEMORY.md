@@ -1,7 +1,8 @@
 # Chat Memory (project JSON ↔ webapp ↔ Supabase)
 
 Media Vid keeps the AI chat history in **one JSON file** inside the project's vault
-(`storage/Chat Memory/chat-history.json`). The webapp exposes two buttons beside the account
+(`storage/Chat Memory/chat-history.json`). **The AI always updates this conversation memory after
+every task — video or not — before replying.** The webapp exposes two buttons beside the account
 button to move that JSON to and from Supabase:
 
 | Button (top bar) | What it does | API |
@@ -70,7 +71,8 @@ Field rules:
    after the user confirms it renders the final enhanced **1080p HD · 60 fps** version there.
    Record the acceptance status and final output path in the session `summary`.
 3. **Write the session JSON** to `storage/Chat Memory/chat-history.json`, merging with the
-   existing document. Update after each meaningful exchange and at the end of the session.
+   existing document. **After every completed task** (and after each meaningful exchange), always
+   append the messages, keep `summary` current, and bump `updatedAt`.
 4. **Tell the user to press Sync Memory** in the webapp (top bar beside the account button) so
    the JSON is saved to Supabase. The AI cannot click it without the user's browser session;
    if a signed-in session is available it can call the endpoints with `curl` instead.

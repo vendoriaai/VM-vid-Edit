@@ -136,7 +136,8 @@ reset, and a reset keeps only about 128 MB of the workspace, so large files are 
 This repo's webapp (`server.mjs` + `public/`) serves the vault at `http://127.0.0.1:3000`
 (start with `node server.mjs`; vault root is `storage/` unless `--dir` / `STORAGE_DIR` overrides it).
 It ships the Herk Edit Kit skills and Style Library motion cards, and it stores AI chat memory in
-the project JSON file synced with Supabase. Full memory reference: `docs/CHAT-MEMORY.md`.
+the project JSON file synced with Supabase. Chat memory is updated after every task (section 5).
+Full memory reference: `docs/CHAT-MEMORY.md`.
 
 ### 1. Every session starts with the memory question
 
@@ -213,11 +214,15 @@ At the end of creating any video:
    `final-1080p60.mp4`) — never overwrite the draft — and record the final path and specs in
    `VERIFY.md` and the chat-memory session `summary`.
 
-### 5. Chat history / memory JSON: save every session, sync it to Supabase
+### 5. Chat history / memory JSON: update after every task, save every session, sync it to Supabase
 
-Every video session must record its chat history in **one JSON file** in the project/vault:
+Every session must record its chat history in **one JSON file** in the project/vault:
 
 `storage/Chat Memory/chat-history.json` (vault-relative `Chat Memory/chat-history.json`)
+
+**Standing rule: after every task — every completed task, video or not — always update the
+conversation memory in `storage/Chat Memory/chat-history.json` before replying.** Never finish a
+task without writing the latest exchange and summary to memory.
 
 **How to save it correctly (required every session):**
 
@@ -248,9 +253,10 @@ Every video session must record its chat history in **one JSON file** in the pro
    }
    ```
 
-3. Update the file after each meaningful exchange and at the end of the session: append `user` /
-   `assistant` / `system` messages, keep `summary` current (chosen skills/style/cards, acceptance
-   status, and the final 1080p60 output path), bump `updatedAt`.
+3. **Always update this file after every task** (and after each meaningful exchange during it):
+   append `user` / `assistant` / `system` messages, keep `summary` current (what was done, chosen
+   skills/style/cards, decisions, acceptance status, final 1080p60 output path, and open items),
+   and bump `updatedAt`. Updating conversation memory is part of finishing every task.
 4. **Save it to Supabase:** use the two buttons beside the account button in the webapp top bar:
    - **Sync Memory** (`POST /api/memory/sync`) — reads `storage/Chat Memory/chat-history.json` and
      upserts it into `public.chat_memory` for the signed-in user (RLS own-row; records session and

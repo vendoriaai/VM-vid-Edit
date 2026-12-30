@@ -43,7 +43,7 @@ Media Vid is a **plugin / extension for the [arena.ai agent section](https://are
 - **Instant playback (`HTTP 206`)** — Seek effortlessly through 1080p/4K `.mp4`, `.webm`, `.mov`, `.mkv`, `.mp3`, `.wav`, `.flac`, `.m4a`, and more.
 - **Zero-buffer uploads** — Drag & drop files or entire nested folders of any size with live `MB/s` progress and resumable chunks.
 - **Built-in AI video studio** — 15 Herk Edit Kit skills, 406 motion-graphics cards, and 2 full style systems that the AI inspects and builds with *before* creating a video.
-- **Chat memory that travels** — The AI saves each session to `storage/Chat Memory/chat-history.json`; **Sync Memory** and **Download Memory** move it to and from Supabase in one click.
+- **Chat memory that travels** — The AI saves each session and updates `storage/Chat Memory/chat-history.json` after every task; **Sync Memory** and **Download Memory** move it to and from Supabase in one click.
 - **Real accounts and isolation** — Supabase Auth sign-in, email verification, per-user preferences, and row-level security on every table.
 - **Crash-safe vault** — Nothing is silently deleted. Deletes go to the Recycle Bin, every file is tracked in a manifest, and a backup folder can restore files after a cloud reset.
 
@@ -109,7 +109,7 @@ On Windows you can also double-click **`start-windows.bat`**; on macOS/Linux use
 4. **Make a video with AI** — open this repo in the arena.ai agent section (or Claude Code / Codex) and ask, for example:
    > "Use the project skills and motion cards to make a 15-second motion reel from `storage/My Clip.mp4`. Ask me first whether to use memory from previous sessions."
 5. **Review, confirm & render final quality** — every created video is saved in the webapp storage (`storage/N-…`) and the AI always asks if it is acceptable. Once you confirm, it enhances the final render to **1080p HD · 60 fps** for top social-media quality.
-6. **Save and sync memory** — finished videos land in numbered folders (`storage/1-…`, `storage/2-…`). Save the JSON memory, then press **Sync Memory** beside the account button.
+6. **Save and sync memory** — finished videos land in numbered folders (`storage/1-…`, `storage/2-…`). The AI updates the conversation memory JSON after every task; press **Sync Memory** beside the account button to save it to Supabase.
 
 ---
 
@@ -231,7 +231,7 @@ flowchart TD
     Deliver --> Accept{"Ask the user:<br/>is the video acceptable?"}
     Accept -->|"Changes"| Build
     Accept -->|"Yes"| Final["6 · Enhance final render: 1080p HD · 60 fps<br/>storage/N-slug/final-1080p60.mp4"]
-    Final --> Merge["7 · Merge the session into<br/>storage/Chat Memory/chat-history.json"]
+    Final --> Merge["7 · After every task: update<br/>storage/Chat Memory/chat-history.json"]
     Merge --> Sync["8 · Press Sync Memory in the top bar"]
     Sync --> Cloud[("Supabase<br/>public.chat_memory")]
 ```
@@ -242,13 +242,13 @@ flowchart TD
 2. **Skills and cards first** — inspect installed skills and the Style Library registry/cards, then build with the chosen skill, style, and card IDs. Design from scratch only when nothing fits, and explain why.
 3. **Always save videos in the server webapp, never only the workspace** — every created video must live in `storage/N-<slug>/…` (numbered vault folders, never reused or overwritten) so it is visible and playable in the webapp. Working projects use `storage/Video Projects/<N>-<slug>/`. Do not leave videos only in `video-projects/` or temp folders.
 4. **Ask acceptance, then render final 1080p HD 60 fps** — at the end of creating a video, always ask the user whether it is acceptable. After the user confirms, immediately enhance and render the final version at **1080p HD (1920×1080, or 1080×1920 vertical) and 60 fps** — top social-media quality (`final-1080p60.mp4`, H.264, high bitrate, AAC 48 kHz, faststart), verified with `ffprobe`.
-5. **Save memory every session** — merge the session into `storage/Chat Memory/chat-history.json` (summary first, then messages), then tell the user to press **Sync Memory**.
+5. **Update memory after every task** — after every completed task (video or not), always merge the latest exchange into `storage/Chat Memory/chat-history.json` (keep `summary` current, append messages, bump `updatedAt`), then tell the user to press **Sync Memory**.
 
 ---
 
 ## Chat memory (JSON ⇄ webapp ⇄ Supabase)
 
-The AI writes every session to **one JSON file** in the vault: `storage/Chat Memory/chat-history.json`. The webapp moves that file between your project and Supabase with two buttons beside the account button.
+The AI writes every session to **one JSON file** in the vault: `storage/Chat Memory/chat-history.json` — and always updates that conversation memory after every task. The webapp moves that file between your project and Supabase with two buttons beside the account button.
 
 ```mermaid
 flowchart LR
