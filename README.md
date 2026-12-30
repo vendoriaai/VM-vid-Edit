@@ -67,6 +67,18 @@ Media Vid is a **plugin / extension for the [agent section of arena.ai](https://
 
 ## Quick start
 
+### Start in arena.ai / agent — copy & paste this prompt
+
+Open the **agent section of [arena.ai](https://arena.ai)**, copy the prompt below, and paste it into the agent:
+
+```text
+Start a server and clone this project: https://github.com/vendoriaai/VM-vid-Edit and run it in the server.
+```
+
+The agent clones the project, starts the server, and runs Media Vid for you.
+
+### Or run it yourself locally
+
 > **Requires Node.js 18+** — there is nothing to install for the server; it uses Node's built-in modules only.
 
 ```bash
