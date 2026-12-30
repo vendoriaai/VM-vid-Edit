@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Media Vid logo">
+  <defs>
+    <linearGradient id="mv-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.55" stop-color="#0f1c33"/>
+      <stop offset="1" stop-color="#172554"/>
+    </linearGradient>
+    <radialGradient id="mv-glow" cx="0.18" cy="0.08" r="0.95">
+      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.42"/>
+      <stop offset="0.55" stop-color="#2563eb" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mv-folder" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="0.5" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#4338ca"/>
+    </linearGradient>
+    <linearGradient id="mv-folder-front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="mv-play" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#bae6fd"/>
+    </linearGradient>
+    <filter id="mv-shadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#020617" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#mv-bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#mv-glow)"/>
+  <rect x="5" y="5" width="502" height="502" rx="111" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="2"/>
+
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#93c5fd" stroke-opacity="0.10" stroke-width="2"/>
+  <circle cx="256" cy="256" r="156" fill="none" stroke="#93c5fd" stroke-opacity="0.07" stroke-width="2"/>
+
+  <g filter="url(#mv-shadow)">
+    <path d="M104 166c0-19 15.4-34 34-34h84c9.4 0 18.4 3.9 24.7 10.8L262 158h112c19 0 34 15.4 34 34v154c0 19-15.4 34-34 34H138c-19 0-34-15.4-34-34V166z" fill="url(#mv-folder)"/>
+  </g>
+  <path d="M104 214c0-14.4 11.6-26 26-26h252c14.4 0 26 11.6 26 26v132c0 19-15.4 34-34 34H138c-19 0-34-15.4-34-34V214z" fill="url(#mv-folder-front)" opacity="0.96"/>
+  <path d="M104 214c0-14.4 11.6-26 26-26h20v192h-12c-19 0-34-15.4-34-34V214z" fill="#ffffff" opacity="0.07"/>
+
+  <circle cx="256" cy="276" r="68" fill="#071225" fill-opacity="0.55"/>
+  <circle cx="256" cy="276" r="60" fill="#ffffff" fill-opacity="0.12" stroke="#ffffff" stroke-opacity="0.38" stroke-width="3"/>
+  <path d="M238 248v56c0 4.6 5 7.4 8.9 5l48-28c3.8-2.2 3.8-7.8 0-10l-48-28c-3.9-2.4-8.9.4-8.9 5z" fill="url(#mv-play)"/>
+
+  <rect x="150" y="354" width="212" height="12" rx="6" fill="#071225" fill-opacity="0.38"/>
+  <rect x="150" y="354" width="138" height="12" rx="6" fill="#e0f2fe" fill-opacity="0.96"/>
+  <circle cx="288" cy="360" r="10" fill="#ffffff"/>
+  <circle cx="288" cy="360" r="5" fill="#2563eb"/>
+</svg>

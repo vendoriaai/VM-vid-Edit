@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Media Vid - zero-dependency local video, audio, and file hosting server with a modern Windows 11 Explorer UI",
+  "description": "Media Vid - a plugin / extension for the arena.ai agent section: zero-dependency local video, audio, and file hosting with a Windows 11 Explorer UI and AI video studio",
   "scripts": {
     "start": "node server.mjs"
   },
