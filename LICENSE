@@ -1,0 +1,91 @@
+MEDIA VID SOURCE-AVAILABLE LICENSE
+Version 1.0 — December 30, 2026
+
+Copyright (c) 2026 vendoriaai
+Project: Media Vid — https://github.com/vendoriaai/VM-vid-Edit
+
+This license lets anyone inspect, self-host, and use Media Vid for free for
+non-commercial purposes, and requires payment — or an agreed contribution
+arrangement — for any commercial or business use. By copying, modifying,
+distributing, or using this software, you agree to these terms.
+
+1. DEFINITIONS
+"Software" means this repository, including server.mjs, auth-core.mjs, public/,
+herk-edit-kit/, docs/, and all other source code, documentation, assets, and
+files in it (excluding third-party components that carry their own license).
+"Copyright Holder" means vendoriaai, the owner of this project.
+"Commercial Use" means any use of the Software by or for a business, company,
+organization, agency, freelancer, or other entity in connection with:
+  (a) commercial advantage, revenue, or paid work (including client projects
+      and services);
+  (b) internal business operations or production use; or
+  (c) offering the Software, or a derivative of it, as a product or service
+      to others for any fee or business benefit.
+
+2. FREE NON-COMMERCIAL LICENSE
+Subject to this license, you may use, copy, modify, and distribute the Software
+free of charge for personal, educational, research, evaluation, and other
+non-commercial purposes, provided that:
+  (a) you include this license and all copyright notices with any copy;
+  (b) any modified version or derivative work you distribute is licensed
+      under this same license; and
+  (c) you do not remove or alter any copyright, license, or attribution notice.
+
+3. COMMERCIAL USE REQUIRES PAYMENT OR AN AGREED CONTRIBUTION
+Commercial Use is NOT licensed under this license free of charge. Every
+business or commercial user must first either:
+  (a) pay for a commercial license from the Copyright Holder; or
+  (b) enter into a written contribution agreement with the Copyright Holder
+      that allows Commercial Use in exchange for an agreed contribution to the
+      project or its business (for example: a sponsorship fee, funding,
+      revenue share, or code, documentation, design, or promotion work agreed
+      with the Copyright Holder).
+Fees, scope, seats, term, support, and contribution terms are set in a separate
+written agreement with the Copyright Holder. To arrange a commercial license
+or contribution agreement, contact the Copyright Holder on GitHub at
+https://github.com/vendoriaai (or open a public issue in this repository
+requesting commercial licensing details).
+
+4. NO RESALE OR COMPETING OFFERING
+Without a commercial license or written permission from the Copyright Holder,
+you may not sell, sublicense, rent, or redistribute the Software (or any
+derivative work) for a fee, or use it to build or operate a competing product
+or hosted service offered to third parties.
+
+5. CONTRIBUTIONS
+By submitting a contribution to this project (including a pull request, patch,
+or suggested change), you represent that you have the right to do so and you
+grant the Copyright Holder a perpetual, worldwide, royalty-free, irrevocable
+license to use, reproduce, modify, distribute, and relicense your contribution
+as part of or in connection with the Software. You may separately agree in
+writing with the Copyright Holder to contribute in exchange for Commercial Use
+rights under Section 3.
+
+6. TERMINATION
+This license automatically terminates if you breach any of its terms. Upon
+termination you must stop using and distributing the Software. Sections 4, 5,
+7, 8, and 9 survive termination.
+
+7. NO WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. THE COPYRIGHT HOLDER
+DOES NOT WARRANT THAT THE SOFTWARE WILL BE UNINTERRUPTED, ERROR-FREE, OR
+SUITABLE FOR ANY PARTICULAR PURPOSE.
+
+8. LIMITATION OF LIABILITY
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL,
+CONSEQUENTIAL, OR PUNITIVE DAMAGES, OR FOR LOSS OF PROFITS, REVENUE, DATA, OR
+BUSINESS OPPORTUNITY, ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THIS LICENSE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+9. TRADEMARKS AND THIRD-PARTY MARKS
+This license does not grant trademark rights. Third-party names and logos
+(including arena.ai and its column mark) belong to their respective owners and
+are used only for identification and attribution.
+
+10. ENTIRE AGREEMENT / SEVERABILITY
+This license and any separate written agreement with the Copyright Holder set
+out the complete terms for use of the Software. If any provision is held
+unenforceable, the remaining provisions remain in full force and effect.

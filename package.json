@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Media Vid - a plugin / extension for the arena.ai agent section: zero-dependency local video, audio, and file hosting with a Windows 11 Explorer UI and AI video studio",
+  "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "start": "node server.mjs"
   },

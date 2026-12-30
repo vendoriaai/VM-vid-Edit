@@ -13,8 +13,10 @@
   [![Supabase Auth + RLS](https://img.shields.io/badge/Auth-Supabase%20%C2%B7%20RLS-3ecf8e?style=for-the-badge&logo=supabase&logoColor=white)](#accounts-security--supabase)
   [![Herk Edit Kit](https://img.shields.io/badge/AI%20Studio-Herk%20Edit%20Kit-7c3aed?style=for-the-badge)](#ai-video-studio-herk-edit-kit)
   [![Chat Memory sync](https://img.shields.io/badge/Chat%20Memory-Supabase%20Sync-ec4899?style=for-the-badge)](#chat-memory-json--webapp--supabase)
+  <br/>
+  [![License: paid for business use](https://img.shields.io/badge/License-paid%20for%20business%20use-8a5a1f?style=for-the-badge&labelColor=312d2b)](#license)
 
-[Quick start](#quick-start) · [Built for arena.ai](#built-for-the-arenaai-agent-section) · [How it works](#how-it-works) · [Interface](#explore-the-interface) · [AI video studio](#ai-video-studio-herk-edit-kit) · [Chat memory](#chat-memory-json--webapp--supabase) · [Vault safety](#backup--vault-safety) · [Documentation](#documentation) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Built for arena.ai](#built-for-the-arenaai-agent-section) · [How it works](#how-it-works) · [Interface](#explore-the-interface) · [AI video studio](#ai-video-studio-herk-edit-kit) · [Chat memory](#chat-memory-json--webapp--supabase) · [Vault safety](#backup--vault-safety) · [License](#license) · [Documentation](#documentation) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -424,9 +426,22 @@ This server runs in a cloud sandbox. When the sandbox is recycled it is rebuilt 
 ├── storage/                    # Your vault (gitignored): media, numbered videos, Chat Memory, .trash
 ├── .vault/                     # Backup manifest & event log (gitignored)
 ├── AGENTS.md / CLAUDE.md       # Standing workflow guide for AI agents
+├── LICENSE                     # Source-available license: free personal, paid business
 ├── start-windows.bat / start.sh
 └── package.json
 ```
+
+---
+
+## License
+
+**Public source code, paid for business use.** Media Vid is **source-available**: the code is open to inspect, self-host, and use for free for personal, educational, research, and other non-commercial purposes. Every **commercial or business user must pay for a commercial license — or agree to contribute** to the project/business in writing.
+
+- **Personal & non-commercial use** — free to use, modify, and share under the terms in [LICENSE](LICENSE).
+- **Business & commercial use** — requires a **paid commercial license**, or a written **contribution agreement** (for example: sponsorship fee, funding, revenue share, or agreed code, documentation, design, or promotion work) with the copyright holder.
+- **Get a commercial license or contribute** — contact the copyright holder **[@vendoriaai](https://github.com/vendoriaai)** on GitHub or open an issue in this repository to arrange pricing and terms.
+
+See **[LICENSE](LICENSE)** for the full terms and conditions.
 
 ---
 
@@ -434,6 +449,7 @@ This server runs in a cloud sandbox. When the sandbox is recycled it is rebuilt 
 
 | Document | What's inside |
 | --- | --- |
+| [LICENSE](LICENSE) | Full license terms: free non-commercial use; commercial use requires payment or an agreed contribution |
 | [docs/CHAT-MEMORY.md](docs/CHAT-MEMORY.md) | Chat memory JSON schema, Sync/Download buttons, API endpoints, error codes, and migration setup |
 | [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) | Standing AI workflow guide: memory question, skills + motion cards first, numbered outputs, memory JSON |
 | [herk-edit-kit/docs/WORKFLOW.md](herk-edit-kit/docs/WORKFLOW.md) | Complete edit walkthrough from raw recording to verified render |
