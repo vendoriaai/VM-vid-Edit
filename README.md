@@ -2,8 +2,9 @@
   <img src="docs/assets/logo.svg" alt="Media Vid logo" width="128" height="128" />
   <h1>Media Vid</h1>
   <p><strong>A plugin / extension that runs in the <a href="https://arena.ai">agent section of arena.ai</a> — a private, Windows 11-style media vault and AI video studio.</strong></p>
+  <p><a href="https://arena.ai"><img src="docs/assets/arena-ai-logo.svg" alt="arena.ai — agent section" width="160" /></a></p>
 
-  [![Runs in the arena.ai agent section](https://img.shields.io/badge/Runs%20in-arena.ai%20agent%20section-4f46e5?style=for-the-badge&labelColor=312e81)](#what-is-media-vid)
+  [![Runs in the arena.ai agent section](https://img.shields.io/badge/Runs%20in-arena.ai%20agent%20section-2b2523?style=for-the-badge&labelColor=171412)](#built-for-the-arenaai-agent-section)
   [![Node.js 18+](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](#quick-start)
   [![Zero dependencies](https://img.shields.io/badge/Dependencies-0%20runtime-2563eb?style=for-the-badge)](#quick-start)
   [![Windows 11 Fluent UI](https://img.shields.io/badge/UI-Windows%2011%20Fluent-0ea5e9?style=for-the-badge&logo=windows11&logoColor=white)](#explore-the-interface)
@@ -13,7 +14,7 @@
   [![Herk Edit Kit](https://img.shields.io/badge/AI%20Studio-Herk%20Edit%20Kit-7c3aed?style=for-the-badge)](#ai-video-studio-herk-edit-kit)
   [![Chat Memory sync](https://img.shields.io/badge/Chat%20Memory-Supabase%20Sync-ec4899?style=for-the-badge)](#chat-memory-json--webapp--supabase)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Interface](#explore-the-interface) · [AI video studio](#ai-video-studio-herk-edit-kit) · [Chat memory](#chat-memory-json--webapp--supabase) · [Vault safety](#backup--vault-safety) · [Documentation](#documentation) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Built for arena.ai](#built-for-the-arenaai-agent-section) · [How it works](#how-it-works) · [Interface](#explore-the-interface) · [AI video studio](#ai-video-studio-herk-edit-kit) · [Chat memory](#chat-memory-json--webapp--supabase) · [Vault safety](#backup--vault-safety) · [Documentation](#documentation) · [Troubleshooting](#troubleshooting)
 
 </div>
 
@@ -43,6 +44,24 @@ Media Vid is a **plugin / extension for the [arena.ai agent section](https://are
 - **Chat memory that travels** — The AI saves each session to `storage/Chat Memory/chat-history.json`; **Sync Memory** and **Download Memory** move it to and from Supabase in one click.
 - **Real accounts and isolation** — Supabase Auth sign-in, email verification, per-user preferences, and row-level security on every table.
 - **Crash-safe vault** — Nothing is silently deleted. Deletes go to the Recycle Bin, every file is tracked in a manifest, and a backup folder can restore files after a cloud reset.
+
+---
+
+## Built for the arena.ai agent section
+
+<div align="center">
+  <a href="https://arena.ai"><img src="docs/assets/arena-ai-banner.svg" alt="Built for the arena.ai agent section — arena.ai column logo and Media Vid plugin" width="100%" /></a>
+</div>
+
+Media Vid is a **plugin / extension for the [agent section of arena.ai](https://arena.ai)**. The arena.ai column logo and agent-section flow are front and center, while Media Vid adds the media vault, Herk Edit Kit video skills, and shared chat memory the agent uses — so users recognize the arena.ai workspace and know the tools inside it are built for that environment.
+
+| Trust signal | What it means |
+| --- | --- |
+| **Built for arena.ai / agent** | Media Vid follows the arena.ai agent workflow: `AGENTS.md` / `CLAUDE.md` guide the AI, skills and motion cards are inspected first, and finished videos land in numbered vault folders. |
+| **Private by default** | Supabase Row Level Security protects every table — you only ever see your own preferences, activity log, and chat memory. |
+| **Protected sign-in** | Sealed `auth-core.mjs` with a SHA-256 startup check and live self-test; signed-out visitors cannot reach pages, APIs, or media. |
+| **Your files stay safe** | Deletes and overwrites move to the Recycle Bin, never silently vanish; every file is tracked in a manifest and restorable from a local backup folder. |
+| **Your memory stays yours** | Chat memory syncs only to your own `public.chat_memory` row; **Download Memory** restores it to the vault on any fresh session. |
 
 ---
 
@@ -389,7 +408,7 @@ This server runs in a cloud sandbox. When the sandbox is recycled it is rebuilt 
 ├── supabase/migrations/        # Idempotent SQL migrations (profiles, preferences, activity log, chat_memory)
 ├── docs/
 │   ├── CHAT-MEMORY.md          # Chat memory JSON schema, API, buttons, and Supabase setup
-│   └── assets/                 # README logo & banner
+│   └── assets/                 # README art: Media Vid + arena.ai logos and banners
 ├── storage/                    # Your vault (gitignored): media, numbered videos, Chat Memory, .trash
 ├── .vault/                     # Backup manifest & event log (gitignored)
 ├── AGENTS.md / CLAUDE.md       # Standing workflow guide for AI agents
@@ -433,6 +452,8 @@ This server runs in a cloud sandbox. When the sandbox is recycled it is rebuilt 
 ---
 
 <div align="center">
+  <a href="https://arena.ai"><img src="docs/assets/arena-ai-logo.svg" alt="arena.ai — agent section" width="150" /></a>
+  <br/><br/>
 
 **Made for creators who want an Explorer-grade vault and an AI editing studio in one place.**
 
