@@ -108,7 +108,8 @@ On Windows you can also double-click **`start-windows.bat`**; on macOS/Linux use
 3. **Explore the studio** — open **Installed Skills** and **Motion Cards** in the sidebar (or press **Run Skill** in the command bar) to see every skill and motion card with live previews.
 4. **Make a video with AI** — open this repo in the arena.ai agent section (or Claude Code / Codex) and ask, for example:
    > "Use the project skills and motion cards to make a 15-second motion reel from `storage/My Clip.mp4`. Ask me first whether to use memory from previous sessions."
-5. **Save and sync memory** — finished videos land in numbered folders (`storage/1-…`, `storage/2-…`). Save the JSON memory, then press **Sync Memory** beside the account button.
+5. **Review, confirm & render final quality** — every created video is saved in the webapp storage (`storage/N-…`) and the AI always asks if it is acceptable. Once you confirm, it enhances the final render to **1080p HD · 60 fps** for top social-media quality.
+6. **Save and sync memory** — finished videos land in numbered folders (`storage/1-…`, `storage/2-…`). Save the JSON memory, then press **Sync Memory** beside the account button.
 
 ---
 
@@ -226,9 +227,12 @@ flowchart TD
     Inspect["1 · Inspect skills + motion cards<br/>.claude/skills · style-library/registry.json"] --> Scaffold["2 · Scaffold numbered project<br/>storage/Video Projects/N-slug/"]
     Scaffold --> Build["3 · Build with the chosen skill, style & cards<br/>HyperFrames + GSAP"]
     Build --> Verify["4 · Review: preflight, lint, frames, audio, A/V sync"]
-    Verify --> Deliver["5 · Save finished video in a numbered folder<br/>storage/N-slug/final.mp4"]
-    Deliver --> Merge["6 · Merge the session into<br/>storage/Chat Memory/chat-history.json"]
-    Merge --> Sync["7 · Press Sync Memory in the top bar"]
+    Verify --> Deliver["5 · Save draft in a numbered webapp folder<br/>storage/N-slug/draft.mp4"]
+    Deliver --> Accept{"Ask the user:<br/>is the video acceptable?"}
+    Accept -->|"Changes"| Build
+    Accept -->|"Yes"| Final["6 · Enhance final render: 1080p HD · 60 fps<br/>storage/N-slug/final-1080p60.mp4"]
+    Final --> Merge["7 · Merge the session into<br/>storage/Chat Memory/chat-history.json"]
+    Merge --> Sync["8 · Press Sync Memory in the top bar"]
     Sync --> Cloud[("Supabase<br/>public.chat_memory")]
 ```
 
@@ -236,8 +240,9 @@ flowchart TD
 
 1. **Ask first** — every video session starts by asking whether to use memory from previous sessions.
 2. **Skills and cards first** — inspect installed skills and the Style Library registry/cards, then build with the chosen skill, style, and card IDs. Design from scratch only when nothing fits, and explain why.
-3. **Numbered outputs inside the vault** — finished videos go in `storage/1-<slug>/final.mp4`, `storage/2-<slug>/…`; never reuse a number or overwrite. Working projects use `storage/Video Projects/<N>-<slug>/`.
-4. **Save memory every session** — merge the session into `storage/Chat Memory/chat-history.json` (summary first, then messages), then tell the user to press **Sync Memory**.
+3. **Always save videos in the server webapp, never only the workspace** — every created video must live in `storage/N-<slug>/…` (numbered vault folders, never reused or overwritten) so it is visible and playable in the webapp. Working projects use `storage/Video Projects/<N>-<slug>/`. Do not leave videos only in `video-projects/` or temp folders.
+4. **Ask acceptance, then render final 1080p HD 60 fps** — at the end of creating a video, always ask the user whether it is acceptable. After the user confirms, immediately enhance and render the final version at **1080p HD (1920×1080, or 1080×1920 vertical) and 60 fps** — top social-media quality (`final-1080p60.mp4`, H.264, high bitrate, AAC 48 kHz, faststart), verified with `ffprobe`.
+5. **Save memory every session** — merge the session into `storage/Chat Memory/chat-history.json` (summary first, then messages), then tell the user to press **Sync Memory**.
 
 ---
 

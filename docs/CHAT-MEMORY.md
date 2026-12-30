@@ -65,12 +65,16 @@ Field rules:
    sessions. If yes, read `storage/Chat Memory/chat-history.json` (ask the user to press
    **Download Memory** if the file is missing). If no, ignore earlier memory and record
    `"usePreviousMemory": false`.
-2. **Write the session JSON** to `storage/Chat Memory/chat-history.json`, merging with the
+2. **Keep the video in the server webapp** — every created video is saved in the numbered
+   `storage/N-<slug>/` folder, the AI asks at the end whether the result is acceptable, and
+   after the user confirms it renders the final enhanced **1080p HD · 60 fps** version there.
+   Record the acceptance status and final output path in the session `summary`.
+3. **Write the session JSON** to `storage/Chat Memory/chat-history.json`, merging with the
    existing document. Update after each meaningful exchange and at the end of the session.
-3. **Tell the user to press Sync Memory** in the webapp (top bar beside the account button) so
+4. **Tell the user to press Sync Memory** in the webapp (top bar beside the account button) so
    the JSON is saved to Supabase. The AI cannot click it without the user's browser session;
    if a signed-in session is available it can call the endpoints with `curl` instead.
-4. In a fresh sandbox or on another machine, **Download Memory** restores the Supabase copy
+5. In a fresh sandbox or on another machine, **Download Memory** restores the Supabase copy
    into `storage/Chat Memory/chat-history.json`.
 
 ## API examples

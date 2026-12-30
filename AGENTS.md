@@ -50,6 +50,12 @@ accept paths from the working directory. `style-library/registry.json` indexes
 cards; each style has a DESIGN.md, CSS tokens, and named text slots.
 See `style-templates/README.md` for whole-scene templates.
 
+**Media Vid webapp override:** every video created in this project must always be
+saved in the running webapp's server storage (`storage/`) — never only in the workspace
+(`video-projects/`, temp folders, or any path outside `storage/`). When a skill says
+`video-projects/<slug>/`, use `storage/Video Projects/<N>-<slug>/` instead. See
+"Media Vid webapp" below for the full rule.
+
 Preserve raw files. Use a new output filename for each editing stage. Archive
 obsolete work. Video projects, personal footage, transcripts, credentials, and
 renders are gitignored. The 12 already-published projects are retained as teaching examples; new private
@@ -166,24 +172,48 @@ Never start from a blank composition. First inspect the project's installed skil
    `GET /api/style-cards`, and `POST /api/skills/run { "action": "new-video", "slug": "..." }` which
    scaffolds a numbered project under `storage/Video Projects/`.
 
-### 3. Finished videos: numbered folders inside the webapp server storage
+### 3. Every video is always saved in the webapp server storage, never the workspace
 
-Save every finished video inside the running webapp's server storage (vault), not only in a temp
-folder or the kit's gitignored `video-projects/`:
+**Every video that is created must always be saved in the running webapp's server storage
+(`storage/`), never only in the agent workspace** (`video-projects/`, temp folders, or any path
+outside `storage/`). The user must always be able to see, play, and download it in the webapp.
 
 - Create numbered delivery folders at the vault root: `1-<slug>/`, `2-<slug>/`, `3-<slug>/`, …
-  Example: `storage/1-talking-head-edit/final.mp4` plus optional `poster.jpg`, `captions.srt`,
+  Example: `storage/1-talking-head-edit/draft.mp4`, then after user acceptance
+  `storage/1-talking-head-edit/final-1080p60.mp4` plus optional `poster.jpg`, `captions.srt`,
   `VERIFY.md`.
 - Choose `N` as one more than the highest existing `^(\d+)-` entry in the vault root; scan right
   before writing. Never reuse a number, never overwrite, and never `rm` an existing output. A revised
   cut gets the next number (`2-<slug>-v2/`).
-- Working projects scaffolded by the webapp's `new-video` action follow the same rule under
-  `storage/Video Projects/<N>-<slug>/`. Render/verify there, then copy the delivery files into the
-  next numbered vault-root folder so the user sees it in the webapp.
+- Working projects scaffolded by the webapp's `new-video` action live under
+  `storage/Video Projects/<N>-<slug>/`. Build, render, and verify there, then copy the delivery
+  files into the next numbered vault-root folder so the user sees the result in the webapp.
+- The workspace `video-projects/` folder is only for the upstream Herk Edit Kit examples. Ignore
+  skill examples that use `video-projects/<slug>/` — for Media Vid, the webapp `storage/` path
+  always wins. Never leave a new video or final render only in the workspace.
 - The vault is backed up by "Backup to my computer" and tracked in `.vault/manifest.json`; follow
   the vault file-safety rules above.
 
-### 4. Chat history / memory JSON: save every session, sync it to Supabase
+### 4. Ask the user to accept the video, then render the final 1080p HD 60 fps version
+
+At the end of creating any video:
+
+1. **Always ask the user whether the result is acceptable** — save the preview/draft in the numbered
+   webapp folder first, share its path/link and a short summary, and ask the user to review it.
+   Never skip this acceptance question, even when the checks passed.
+2. **If the user wants changes**, revise the draft, save it as a new file, and ask for acceptance
+   again.
+3. **If the user confirms it is acceptable, immediately start the final enhancement render** at
+   **1080p HD (1920×1080, or 1080×1920 for vertical social formats) and 60 fps** — top social-media
+   quality: H.264 MP4, `yuv420p`, high bitrate/quality CRF, AAC audio 48 kHz, `+faststart`. When the
+   approved draft is not already 1080p60, upscale and interpolate to 60 fps with FFmpeg
+   (`scale=1920:1080` / `1080:1920`, `fps=60` with `minterpolate` or equivalent).
+4. Verify the enhanced final with `ffprobe` (1920×1080 or 1080×1920, 60 fps, video + audio streams
+   present), save it in the same numbered vault-root folder under a new filename (for example
+   `final-1080p60.mp4`) — never overwrite the draft — and record the final path and specs in
+   `VERIFY.md` and the chat-memory session `summary`.
+
+### 5. Chat history / memory JSON: save every session, sync it to Supabase
 
 Every video session must record its chat history in **one JSON file** in the project/vault:
 
@@ -219,7 +249,8 @@ Every video session must record its chat history in **one JSON file** in the pro
    ```
 
 3. Update the file after each meaningful exchange and at the end of the session: append `user` /
-   `assistant` / `system` messages, keep `summary` current, bump `updatedAt`.
+   `assistant` / `system` messages, keep `summary` current (chosen skills/style/cards, acceptance
+   status, and the final 1080p60 output path), bump `updatedAt`.
 4. **Save it to Supabase:** use the two buttons beside the account button in the webapp top bar:
    - **Sync Memory** (`POST /api/memory/sync`) — reads `storage/Chat Memory/chat-history.json` and
      upserts it into `public.chat_memory` for the signed-in user (RLS own-row; records session and
