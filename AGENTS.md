@@ -124,3 +124,115 @@ reset, and a reset keeps only about 128 MB of the workspace, so large files are 
    `.cache`, `.venv`, … The workspace snapshot never saves those names (the server blocks them).
 6. Diagnose losses with `GET /api/vault/events` (`.vault/events.jsonl`): server starts, detected resets
    with the lost-file list, deletions, restores, and every forget/purge.
+
+## Media Vid webapp: AI video, numbered outputs, and chat memory
+
+This repo's webapp (`server.mjs` + `public/`) serves the vault at `http://127.0.0.1:3000`
+(start with `node server.mjs`; vault root is `storage/` unless `--dir` / `STORAGE_DIR` overrides it).
+It ships the Herk Edit Kit skills and Style Library motion cards, and it stores AI chat memory in
+the project JSON file synced with Supabase. Full memory reference: `docs/CHAT-MEMORY.md`.
+
+### 1. Every session starts with the memory question
+
+Before doing any work in a video session, ask the user:
+**"Do you want me to use the memory from previous sessions?"** (Unless they already said.)
+
+- **Yes:** read `storage/Chat Memory/chat-history.json` (vault-relative `Chat Memory/chat-history.json`).
+  If it is missing and the webapp is running, ask the user to press **Download Memory** in the top bar
+  (or call `POST /api/memory/download` with their signed-in session), then read it. Start from each
+  session's `summary` and pull in only what is relevant to the current request (style, decisions,
+  file paths, rejected ideas, outputs).
+- **No:** ignore all previous sessions and start clean. Record `"usePreviousMemory": false` in the
+  new session entry; never mix earlier memory into the work.
+- Record the user's choice as `usePreviousMemory` in the session JSON.
+
+### 2. Before creating a video: inspect skills and motion cards first
+
+Never start from a blank composition. First inspect the project's installed skills and cards:
+
+1. **Skills:** list `.claude/skills/*/SKILL.md` (canonical; Codex uses `.agents/skills/`).
+   `herk-edit-kit/.claude/skills/` holds the kit source copies. Load every skill matching the task
+   (`make-a-video`, `edit-video`, `short-form-edit`, `motion-showreel`, `style-library`,
+   `hyperframes`, `hyperframes-cli`, `gsap`, `video-storytelling`, …) and follow its contract.
+2. **Motion cards:** read `herk-edit-kit/style-library/registry.json`, `GUIDE.md`, `tokens.css`, the
+   style's `DESIGN.md`, and the actual card HTML files in `herk-edit-kit/style-library/<style-folder>/`.
+   The registry lists each style (`vox-explainer`, `kallaway`, …) and every card's `id`, `tier`, and
+   `purpose`. Choose the style and specific card IDs that fit the brief, then build the video with
+   them (copy the cards/tokens into the project's `assets/`, reuse their slots, classes, and timing).
+   Design from scratch only when no card fits, and explain why.
+3. Write the chosen skill(s), style, and card IDs into the project's `DESIGN.md`/`VERIFY.md` and into
+   the chat-memory session `summary`.
+4. The webapp exposes the same catalog: `GET /api/skills`, `GET /api/skills/detail`,
+   `GET /api/style-cards`, and `POST /api/skills/run { "action": "new-video", "slug": "..." }` which
+   scaffolds a numbered project under `storage/Video Projects/`.
+
+### 3. Finished videos: numbered folders inside the webapp server storage
+
+Save every finished video inside the running webapp's server storage (vault), not only in a temp
+folder or the kit's gitignored `video-projects/`:
+
+- Create numbered delivery folders at the vault root: `1-<slug>/`, `2-<slug>/`, `3-<slug>/`, …
+  Example: `storage/1-talking-head-edit/final.mp4` plus optional `poster.jpg`, `captions.srt`,
+  `VERIFY.md`.
+- Choose `N` as one more than the highest existing `^(\d+)-` entry in the vault root; scan right
+  before writing. Never reuse a number, never overwrite, and never `rm` an existing output. A revised
+  cut gets the next number (`2-<slug>-v2/`).
+- Working projects scaffolded by the webapp's `new-video` action follow the same rule under
+  `storage/Video Projects/<N>-<slug>/`. Render/verify there, then copy the delivery files into the
+  next numbered vault-root folder so the user sees it in the webapp.
+- The vault is backed up by "Backup to my computer" and tracked in `.vault/manifest.json`; follow
+  the vault file-safety rules above.
+
+### 4. Chat history / memory JSON: save every session, sync it to Supabase
+
+Every video session must record its chat history in **one JSON file** in the project/vault:
+
+`storage/Chat Memory/chat-history.json` (vault-relative `Chat Memory/chat-history.json`)
+
+**How to save it correctly (required every session):**
+
+1. Read the existing file (if any), merge your session by `id`, and write the whole document back
+   pretty-printed as UTF-8. Never delete other sessions. Create `storage/Chat Memory/` if missing.
+   Do not commit it (the vault is gitignored). Never put API keys, passwords, or tokens in it.
+2. Use this exact schema (full example in `docs/CHAT-MEMORY.md`):
+
+   ```json
+   {
+     "version": 1,
+     "updatedAt": "2026-12-30T12:00:00.000Z",
+     "sessions": [
+       {
+         "id": "2026-12-30-talking-head-edit",
+         "title": "Talking-head edit",
+         "project": "Video Projects/1-talking-head-edit",
+         "startedAt": "2026-12-30T11:40:00.000Z",
+         "updatedAt": "2026-12-30T12:00:00.000Z",
+         "usePreviousMemory": true,
+         "summary": "Durable memory read first by later sessions: goal, chosen skills/style/cards, decisions, output paths, verification, open items.",
+         "messages": [
+           { "role": "user", "content": "…", "at": "2026-12-30T11:40:05.000Z" },
+           { "role": "assistant", "content": "…", "at": "2026-12-30T11:41:02.000Z" }
+         ]
+       }
+     ]
+   }
+   ```
+
+3. Update the file after each meaningful exchange and at the end of the session: append `user` /
+   `assistant` / `system` messages, keep `summary` current, bump `updatedAt`.
+4. **Save it to Supabase:** use the two buttons beside the account button in the webapp top bar:
+   - **Sync Memory** (`POST /api/memory/sync`) — reads `storage/Chat Memory/chat-history.json` and
+     upserts it into `public.chat_memory` for the signed-in user (RLS own-row; records session and
+     message counts and source path).
+   - **Download Memory** (`POST /api/memory/download`) — fetches the signed-in user's Supabase row and
+     writes it back to `storage/Chat Memory/chat-history.json`; the previous file is moved to the
+     Recycle Bin. Use it on a fresh sandbox/machine or when the file is missing.
+   After saving the JSON file, tell the user to press **Sync Memory** (the buttons need their signed-in
+   browser session). If you have a signed-in session (cookie `me_session` or session token), you can
+   call `GET /api/memory/status`, `POST /api/memory/sync`, and `POST /api/memory/download` directly.
+5. `public.chat_memory` is created by `supabase/migrations/20261230000001_chat_memory.sql`. If Sync
+   Memory returns `MEMORY_TABLE_MISSING`, apply it once (see `docs/CHAT-MEMORY.md`):
+
+   ```bash
+   SUPABASE_ACCESS_TOKEN=... node supabase/apply-migrations.mjs jbfykzhlhvcmtwijpgbz
+   ```

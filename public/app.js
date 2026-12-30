@@ -128,7 +128,7 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function showToast(msg) {
+function showToast(msg, durationMs = 2400) {
   const stack = document.getElementById('toastStack');
   const el = document.createElement('div');
   el.className = 'toast';
@@ -138,7 +138,7 @@ function showToast(msg) {
     el.style.opacity = '0';
     el.style.transition = 'opacity 0.2s ease';
     setTimeout(() => el.remove(), 220);
-  }, 2400);
+  }, durationMs);
 }
 
 // ============================================================
@@ -405,6 +405,60 @@ const accountMenu = (() => {
   return { close: () => setOpen(false), isOpen: () => open };
 })();
 
+// ============================================================
+// Chat Memory (sync Chat Memory/chat-history.json <-> Supabase)
+// ============================================================
+const memoryUi = (() => {
+  const syncBtn = document.getElementById('btnSyncMemory');
+  const downloadBtn = document.getElementById('btnDownloadMemory');
+  let busy = false;
+
+  function refresh() {
+    if (!syncBtn || !downloadBtn) return;
+    const ready = Boolean(auth.user && auth.ready);
+    syncBtn.disabled = !ready || busy;
+    downloadBtn.disabled = !ready || busy;
+    syncBtn.dataset.state = busy ? 'busy' : '';
+    downloadBtn.dataset.state = busy ? 'busy' : '';
+    syncBtn.title = ready
+      ? 'Sync Memory: upload Chat Memory/chat-history.json to Supabase'
+      : 'Sign in to sync Chat Memory';
+    downloadBtn.title = ready
+      ? 'Download Memory: fetch your Supabase memory into Chat Memory/chat-history.json'
+      : 'Sign in to download Chat Memory';
+  }
+
+  async function run(kind) {
+    if (busy || !auth.ready) return;
+    busy = true;
+    refresh();
+    try {
+      if (kind === 'sync') {
+        const res = await apiJson('/api/memory/sync', { method: 'POST' });
+        const sessions = `${res.sessionCount} session${res.sessionCount === 1 ? '' : 's'}`;
+        const messages = `${res.messageCount} message${res.messageCount === 1 ? '' : 's'}`;
+        showToast(`Memory synced to Supabase (${sessions}, ${messages})`);
+      } else {
+        const res = await apiJson('/api/memory/download', { method: 'POST' });
+        const sessions = `${res.sessionCount} session${res.sessionCount === 1 ? '' : 's'}`;
+        showToast(`Memory downloaded to ${res.path} (${sessions})`);
+        if (typeof refreshCurrent === 'function') refreshCurrent().catch(() => {});
+        if (typeof loadTree === 'function') loadTree().catch(() => {});
+      }
+    } catch (err) {
+      showToast(err.message || (kind === 'sync' ? 'Could not sync memory' : 'Could not download memory'), 6500);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+
+  if (syncBtn) syncBtn.addEventListener('click', () => run('sync'));
+  if (downloadBtn) downloadBtn.addEventListener('click', () => run('download'));
+  refresh();
+  return { refresh };
+})();
+
 // Returns false only when the visitor is being redirected to the sign-in page.
 async function initAuth() {
   try {
@@ -421,6 +475,7 @@ async function initAuth() {
     auth.user = data.user;
     auth.ready = true;
     renderAccount();
+    memoryUi.refresh();
     if (data.preferences) applyPreferences(data.preferences);
     else scheduleSavePreferences(); // first sign-in: keep this device's preferences
     return true;

@@ -58,6 +58,18 @@
         </svg>
       </button>
 
+      <!-- Chat Memory: sync/download Chat Memory/chat-history.json with Supabase -->
+      <div class="memory-actions" id="memoryActions">
+        <button class="memory-btn" id="btnSyncMemory" type="button" title="Sync Chat Memory/chat-history.json to Supabase" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 12.6V3.6M6.8 6.8 10 3.6l3.2 3.2"/><path d="M4 12.2v2.3a1.7 1.7 0 0 0 1.7 1.7h8.6a1.7 1.7 0 0 0 1.7-1.7v-2.3"/></svg>
+          <span class="memory-btn-label">Sync Memory</span>
+        </button>
+        <button class="memory-btn" id="btnDownloadMemory" type="button" title="Download memory from Supabase into Chat Memory/chat-history.json" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.6v9M6.8 9.4 10 12.6l3.2-3.2"/><path d="M4 12.2v2.3a1.7 1.7 0 0 0 1.7 1.7h8.6a1.7 1.7 0 0 0 1.7-1.7v-2.3"/></svg>
+          <span class="memory-btn-label">Download Memory</span>
+        </button>
+      </div>
+
       <!-- Account button + menu (Supabase Auth) -->
       <div class="account-wrap" id="accountWrap">
         <button class="account-btn" id="btnAccount" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu" title="Account">

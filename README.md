@@ -4,6 +4,7 @@ Arena.ai/agent plugin: A zero-dependency Node.js local file & media hosting serv
 
 ## Features
 - **Accounts (Supabase Auth + Postgres)**: Sign up / sign in, per-user Media Vid preferences synced across devices, and an activity log of auth events and vault changes.
+- **Chat Memory (Supabase sync)**: AI chat history is stored in `storage/Chat Memory/chat-history.json`; the **Sync Memory** / **Download Memory** buttons beside the account button move it to and from the signed-in user's Supabase row (`public.chat_memory`). See [docs/CHAT-MEMORY.md](docs/CHAT-MEMORY.md) and the AI rules in `AGENTS.md` / `CLAUDE.md`.
 - **Video & Audio Streaming (`HTTP 206 Partial Content`)**: Instant seeking for 1080p/4K `.mp4`, `.webm`, `.mov`, `.mkv`, `.mp3`, `.wav`, `.flac`, `.m4a`, and more.
 - **Zero-Buffer Streaming Uploads**: Drag & drop multiple files or entire nested folders of any size directly into the browser with real-time `MB/s` progress.
 - **Windows 11 Explorer Interface**:
@@ -43,7 +44,8 @@ Media Vid requires an account: visitors sign in before they can see the app or r
     - `profiles` — display name, email, created / last-login timestamps (created by the `on_auth_user_created` trigger)
     - `user_preferences` — theme, grid/details view, sort field & direction, inspector open; synced across devices
     - `activity_log` — sign-up, email verification, sign-in, sign-out and vault edits (folder create, rename, move/copy, delete, trash restore/purge, card copy)
-  - Row Level Security is enabled on all three tables: each signed-in user can only read and write their own rows.
+    - `chat_memory` — the user's AI chat history JSON (synced from `storage/Chat Memory/chat-history.json`), session/message counts and timestamps
+  - Row Level Security is enabled on all four tables: each signed-in user can only read and write their own rows.
 - **Session:** `/api/auth/*` on the Node server proxies Supabase Auth and keeps the Supabase tokens in an `HttpOnly; SameSite=Lax` cookie (`me_session`, 30 days). Expired access tokens are refreshed transparently. Because the session lives in a cookie, `<video>` / `<img>` streams and API fetches authenticate automatically. Verification links sign the user in either through `/auth/confirm?token_hash=…` (custom email template) or by exchanging the URL-fragment tokens at `/api/auth/session` (Supabase's default template).
 - **Auth API (server):** `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/resend`, `POST /api/auth/session`, `POST /api/auth/logout`, `GET /api/auth/me`, `PUT /api/preferences`, `GET /auth/confirm`.
 
@@ -78,6 +80,38 @@ SUPABASE_ACCESS_TOKEN=... node supabase/apply-migrations.mjs jbfykzhlhvcmtwijpgb
 ```
 
 Or with the Supabase CLI: `supabase link --project-ref jbfykzhlhvcmtwijpgbz && supabase db push`.
+
+## Chat Memory (project JSON ⇄ webapp ⇄ Supabase)
+
+The AI in arena.ai / Claude Code saves each video session's chat history to one JSON file inside the
+vault: `storage/Chat Memory/chat-history.json` (vault-relative `Chat Memory/chat-history.json`). The
+schema, AI instructions and examples are in [docs/CHAT-MEMORY.md](docs/CHAT-MEMORY.md) and
+`AGENTS.md` / `CLAUDE.md`.
+
+- **Sync Memory** (top bar, beside the account button) uploads that JSON to the signed-in user's row in
+  `public.chat_memory` (`POST /api/memory/sync`). It also stores session/message counts and source path.
+- **Download Memory** fetches the user's Supabase row and writes it back to
+  `Chat Memory/chat-history.json` (`POST /api/memory/download`); the previous file is moved to the
+  Recycle Bin, never overwritten in place. Use it on a fresh sandbox or another machine so the AI can
+  load the memory again.
+- `GET /api/memory/status` reports the local file summary and whether a Supabase row exists. All three
+  routes sit behind the auth gate and use RLS own-row access.
+
+Apply the migration that creates `public.chat_memory` (and its RLS policies/trigger) with the command
+above; the SQL file is `supabase/migrations/20261230000001_chat_memory.sql`. Until it is applied, the
+buttons show a `MEMORY_TABLE_MISSING` hint while the local JSON file still works.
+
+### AI video workflow rules (also in `AGENTS.md` / `CLAUDE.md`)
+
+- At the start of every video session, ask the user whether to use memory from previous sessions; if
+  yes, read `storage/Chat Memory/chat-history.json` (press **Download Memory** first if it is missing).
+- Before creating a video, inspect the installed skills (`.claude/skills/`, `.agents/skills/`,
+  `herk-edit-kit/.claude/skills/`) and the Style Library motion cards
+  (`herk-edit-kit/style-library/registry.json` + card files), and build with them.
+- Save finished videos inside the running webapp's server storage in numbered folders
+  (`storage/1-<slug>/final.mp4`, `storage/2-<slug>/…`), never reusing a number or overwriting.
+- After every session, merge the session into `storage/Chat Memory/chat-history.json` and tell the user
+  to press **Sync Memory** so Supabase stays up to date.
 
 ## Backup to my computer (protects against cloud resets)
 

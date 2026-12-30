@@ -1626,10 +1626,20 @@ async function handleRunHerkSkill(req, res) {
   }
 
   if (action === 'new-video') {
-    const slug = sanitizeSegment(body.slug || `project-${timestampSlug}`).toLowerCase().replace(/\s+/g, '-');
+    const baseSlug = sanitizeSegment(body.slug || `project-${timestampSlug}`)
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/^\d+-/, '') || `project-${timestampSlug}`;
     const parentAbs = safeResolve('Video Projects');
     await fsp.mkdir(parentAbs, { recursive: true });
-    const projectsAbs = await uniqueDestPath(parentAbs, slug); // existing project with this name is left untouched
+    // Numbered project folders: 1-<slug>, 2-<slug>, ... — next free number, never overwrite
+    const existingProjects = await fsp.readdir(parentAbs, { withFileTypes: true }).catch(() => []);
+    let nextProjectNumber = 1;
+    for (const entry of existingProjects) {
+      const match = /^(\d+)-/.exec(entry.name);
+      if (match) nextProjectNumber = Math.max(nextProjectNumber, Number(match[1]) + 1);
+    }
+    const projectsAbs = await uniqueDestPath(parentAbs, `${nextProjectNumber}-${baseSlug}`);
     const starterAbs = path.join(HERK_ROOT, 'examples', 'starter');
     await fsp.mkdir(projectsAbs, { recursive: true });
     await fsp.cp(starterAbs, projectsAbs, { recursive: true, force: false, errorOnExist: false });
@@ -1646,7 +1656,7 @@ async function handleRunHerkSkill(req, res) {
     return sendJson(res, 200, {
       ok: true,
       action,
-      log: `Scaffolded HyperFrames project at Vault/${toPosixRel(projectsAbs)} with DESIGN.md, hyperframes.json, index.html, assets/, compositions/, and renders/.`,
+      log: `Scaffolded numbered HyperFrames project at Vault/${toPosixRel(projectsAbs)} with DESIGN.md, hyperframes.json, index.html, assets/, compositions/, and renders/. Save the verified final video to Vault/<N>-<slug>/final.mp4 (next free number at the vault root).`,
       outputFolder: toPosixRel(projectsAbs),
       createdFiles: created,
     });
@@ -1674,6 +1684,311 @@ async function getUiBuild() {
     try { latest = Math.max(latest, (await fsp.stat(path.join(PUBLIC_ROOT, f))).mtimeMs); } catch {}
   }
   return Math.floor(latest).toString(36);
+}
+
+// ============================================================================
+// Chat Memory (project JSON file <-> Supabase public.chat_memory)
+// ----------------------------------------------------------------------------
+// The AI saves every session's chat history in the vault file
+//   storage/Chat Memory/chat-history.json
+// (the "project" copy, readable by the AI and visible in the Explorer).
+// The webapp's "Sync Memory" button uploads that JSON into the signed-in user's
+// row of public.chat_memory (RLS own-row); "Download Memory" pulls it back and
+// rewrites the same JSON file so the AI can load it as memory in a new session.
+// ============================================================================
+const CHAT_MEMORY_DIRNAME = 'Chat Memory';
+const CHAT_MEMORY_FILENAME = 'chat-history.json';
+const CHAT_MEMORY_REL = `${CHAT_MEMORY_DIRNAME}/${CHAT_MEMORY_FILENAME}`;
+const CHAT_MEMORY_MAX_SESSIONS = 500;
+const CHAT_MEMORY_MAX_MESSAGES_PER_SESSION = 2000;
+const CHAT_MEMORY_MAX_CONTENT = 200000;
+const CHAT_MEMORY_MIGRATION_HINT =
+  'The chat_memory table is not set up in Supabase yet. Apply supabase/migrations/20261230000001_chat_memory.sql (for example: SUPABASE_ACCESS_TOKEN=... node supabase/apply-migrations.mjs jbfykzhlhvcmtwijpgbz), then try again.';
+
+function memoryAbsPath() {
+  return safeResolve(CHAT_MEMORY_REL);
+}
+
+function clampText(value, max) {
+  const s = typeof value === 'string' ? value : (value == null ? '' : String(value));
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+function normalizeIsoTime(value, fallback = '') {
+  if (!value) return fallback;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
+}
+
+// Validates and cleans chat-history.json into the canonical schema stored in Supabase.
+function normalizeChatMemory(raw, { now = new Date().toISOString() } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    const e = new Error('Chat memory must be a JSON object with a "sessions" array');
+    e.statusCode = 400;
+    throw e;
+  }
+  if (!Array.isArray(raw.sessions)) {
+    const e = new Error('Chat memory JSON must contain a "sessions" array');
+    e.statusCode = 400;
+    throw e;
+  }
+  if (raw.sessions.length > CHAT_MEMORY_MAX_SESSIONS) {
+    const e = new Error(`Chat memory has too many sessions (max ${CHAT_MEMORY_MAX_SESSIONS})`);
+    e.statusCode = 400;
+    throw e;
+  }
+
+  const sessions = [];
+  for (const item of raw.sessions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const startedAt = normalizeIsoTime(item.startedAt, now);
+    const updatedAt = normalizeIsoTime(item.updatedAt, startedAt);
+    const messages = [];
+    for (const m of Array.isArray(item.messages) ? item.messages : []) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const content = clampText(m.content, CHAT_MEMORY_MAX_CONTENT);
+      if (!content.trim()) continue;
+      const role = m.role === 'assistant' || m.role === 'system' ? m.role : 'user';
+      messages.push({ role, content, at: normalizeIsoTime(m.at, startedAt) });
+    }
+    sessions.push({
+      id: clampText(item.id || `session-${sessions.length + 1}`, 120),
+      title: clampText(item.title || 'Untitled session', 200),
+      project: clampText(item.project || '', 300),
+      startedAt,
+      updatedAt,
+      usePreviousMemory: item.usePreviousMemory !== false,
+      summary: clampText(item.summary || '', 20000),
+      messages: messages.slice(-CHAT_MEMORY_MAX_MESSAGES_PER_SESSION),
+    });
+  }
+
+  let updatedAt = normalizeIsoTime(raw.updatedAt, '');
+  for (const s of sessions) if (!updatedAt || s.updatedAt > updatedAt) updatedAt = s.updatedAt;
+  if (!updatedAt) updatedAt = now;
+  return { version: 1, updatedAt, sessions };
+}
+
+function summarizeChatMemory(doc) {
+  return {
+    sessionCount: doc.sessions.length,
+    messageCount: doc.sessions.reduce((a, s) => a + s.messages.length, 0),
+    updatedAt: doc.updatedAt,
+    sessions: doc.sessions.map((s) => ({
+      id: s.id,
+      title: s.title,
+      project: s.project,
+      startedAt: s.startedAt,
+      updatedAt: s.updatedAt,
+      usePreviousMemory: s.usePreviousMemory,
+      messageCount: s.messages.length,
+    })),
+  };
+}
+
+async function readChatMemoryFile() {
+  const abs = memoryAbsPath();
+  const st = await fsp.stat(abs).catch(() => null);
+  if (!st || !st.isFile()) return null;
+  return { abs, size: st.size, mtimeMs: st.mtimeMs, raw: await fsp.readFile(abs, 'utf8') };
+}
+
+async function readChatMemorySummary() {
+  const file = await readChatMemoryFile();
+  if (!file) return { exists: false, path: CHAT_MEMORY_REL };
+  try {
+    const doc = normalizeChatMemory(JSON.parse(file.raw));
+    return { exists: true, path: CHAT_MEMORY_REL, size: file.size, mtimeMs: file.mtimeMs, ...summarizeChatMemory(doc) };
+  } catch (err) {
+    return { exists: true, path: CHAT_MEMORY_REL, size: file.size, mtimeMs: file.mtimeMs, error: err.message || 'Invalid JSON' };
+  }
+}
+
+// Writes the JSON file; an older copy is moved to the Recycle Bin, never overwritten in place.
+async function writeChatMemoryFile(doc) {
+  const abs = memoryAbsPath();
+  await fsp.mkdir(path.dirname(abs), { recursive: true });
+  const body = JSON.stringify(doc, null, 2) + '\n';
+  const tmp = `${abs}.tmp-${crypto.randomBytes(4).toString('hex')}`;
+  await fsp.writeFile(tmp, body, 'utf8');
+  let trashed = null;
+  if (await fsp.stat(abs).catch(() => null)) trashed = await moveToTrash(abs, 'overwritten');
+  await fsp.rename(tmp, abs);
+  await scanVault().catch(() => {});
+  return { abs, bytes: Buffer.byteLength(body), trashed: trashed ? trashed.id : null };
+}
+
+async function chatMemorySupabase(req, pathname, { method = 'GET', body, headers = {} } = {}) {
+  const backend = authCore.AUTH_BACKEND;
+  const finalHeaders = {
+    apikey: backend.publishableKey,
+    Authorization: `Bearer ${req.auth.session.accessToken}`,
+    ...headers,
+  };
+  if (body !== undefined) finalHeaders['Content-Type'] = 'application/json';
+  const res = await fetch(`${backend.supabaseUrl.replace(/\/+$/, '')}${pathname}`, {
+    method,
+    headers: finalHeaders,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+  return { ok: res.ok, status: res.status, data };
+}
+
+function chatMemorySupabaseError(r) {
+  const d = r && r.data && typeof r.data === 'object' ? r.data : {};
+  const code = String(d.code || '');
+  const msg = String(d.message || d.error || '');
+  if (
+    r && (r.status === 404 || r.status === 406) ||
+    code === 'PGRST205' || code === '42P01' ||
+    (/chat_memory/i.test(msg) && /does not exist|schema cache|could not find/i.test(msg))
+  ) {
+    return { statusCode: 503, error: CHAT_MEMORY_MIGRATION_HINT, code: 'MEMORY_TABLE_MISSING' };
+  }
+  if (r && (r.status === 401 || r.status === 403)) {
+    return { statusCode: 502, error: 'Supabase rejected the memory request. Sign in again and retry.', code: 'MEMORY_UNAUTHORIZED' };
+  }
+  return {
+    statusCode: 502,
+    error: `Could not reach Supabase memory storage${msg ? `: ${msg}` : '.'}`,
+    code: 'MEMORY_BACKEND_ERROR',
+  };
+}
+
+async function handleChatMemoryStatus(req, res) {
+  const local = await readChatMemorySummary();
+  let remote = null;
+  let remoteError = null;
+  try {
+    const r = await chatMemorySupabase(
+      req,
+      `/rest/v1/chat_memory?user_id=eq.${encodeURIComponent(req.auth.user.id)}&select=session_count,message_count,source_path,created_at,updated_at`
+    );
+    if (r.ok) {
+      const row = Array.isArray(r.data) ? r.data[0] : null;
+      remote = row
+        ? {
+            exists: true,
+            sessionCount: row.session_count,
+            messageCount: row.message_count,
+            sourcePath: row.source_path,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          }
+        : { exists: false };
+    } else {
+      remoteError = chatMemorySupabaseError(r);
+    }
+  } catch (err) {
+    remoteError = { statusCode: 502, error: `Could not reach Supabase: ${err.message}`, code: 'MEMORY_BACKEND_ERROR' };
+  }
+  return sendJson(res, 200, {
+    path: CHAT_MEMORY_REL,
+    local,
+    remote,
+    remoteError: remoteError ? remoteError.error : null,
+  });
+}
+
+async function handleChatMemorySync(req, res) {
+  const body = await readJsonBody(req);
+  let doc;
+  if (body && body.document !== undefined) {
+    doc = normalizeChatMemory(body.document);
+  } else {
+    const file = await readChatMemoryFile();
+    if (!file) {
+      return sendJson(res, 404, {
+        error: `No chat history file found at ${CHAT_MEMORY_REL}. Ask the AI to save the session there first, then press Sync Memory again.`,
+        code: 'MEMORY_FILE_MISSING',
+      });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(file.raw);
+    } catch (err) {
+      return sendJson(res, 400, { error: `${CHAT_MEMORY_REL} is not valid JSON: ${err.message}`, code: 'MEMORY_FILE_INVALID' });
+    }
+    doc = normalizeChatMemory(parsed);
+  }
+
+  const summary = summarizeChatMemory(doc);
+  let r;
+  try {
+    r = await chatMemorySupabase(req, '/rest/v1/chat_memory?on_conflict=user_id', {
+      method: 'POST',
+      body: {
+        user_id: req.auth.user.id,
+        memory: doc,
+        session_count: summary.sessionCount,
+        message_count: summary.messageCount,
+        source_path: CHAT_MEMORY_REL,
+      },
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+    });
+  } catch (err) {
+    return sendJson(res, 502, { error: `Could not reach Supabase: ${err.message}`, code: 'MEMORY_BACKEND_ERROR' });
+  }
+  if (!r.ok) {
+    const e = chatMemorySupabaseError(r);
+    return sendJson(res, e.statusCode, { error: e.error, code: e.code });
+  }
+  const row = Array.isArray(r.data) ? r.data[0] : r.data;
+  logActivity(req.auth, 'memory.sync', { sessions: summary.sessionCount, messages: summary.messageCount });
+  return sendJson(res, 200, {
+    ok: true,
+    path: CHAT_MEMORY_REL,
+    sessionCount: summary.sessionCount,
+    messageCount: summary.messageCount,
+    updatedAt: summary.updatedAt,
+    syncedAt: (row && row.updated_at) || new Date().toISOString(),
+  });
+}
+
+async function handleChatMemoryDownload(req, res) {
+  let r;
+  try {
+    r = await chatMemorySupabase(
+      req,
+      `/rest/v1/chat_memory?user_id=eq.${encodeURIComponent(req.auth.user.id)}&select=memory,session_count,message_count,source_path,updated_at`
+    );
+  } catch (err) {
+    return sendJson(res, 502, { error: `Could not reach Supabase: ${err.message}`, code: 'MEMORY_BACKEND_ERROR' });
+  }
+  if (!r.ok) {
+    const e = chatMemorySupabaseError(r);
+    return sendJson(res, e.statusCode, { error: e.error, code: e.code });
+  }
+  const row = Array.isArray(r.data) ? r.data[0] : null;
+  if (!row) {
+    return sendJson(res, 404, {
+      error: 'No chat memory has been synced to Supabase for this account yet. Press Sync Memory first.',
+      code: 'MEMORY_NOT_SYNCED',
+    });
+  }
+  let doc;
+  try {
+    doc = normalizeChatMemory(row.memory);
+  } catch (err) {
+    return sendJson(res, 502, { error: `Memory stored in Supabase is invalid: ${err.message}` });
+  }
+  const written = await writeChatMemoryFile(doc);
+  const summary = summarizeChatMemory(doc);
+  logActivity(req.auth, 'memory.download', { sessions: summary.sessionCount, messages: summary.messageCount });
+  return sendJson(res, 200, {
+    ok: true,
+    path: CHAT_MEMORY_REL,
+    sessionCount: summary.sessionCount,
+    messageCount: summary.messageCount,
+    updatedAt: summary.updatedAt,
+    syncedAt: row.updated_at || null,
+    previousVersionTrashed: Boolean(written.trashed),
+  });
 }
 
 async function serveStaticAsset(req, res, pathname) {
@@ -1745,6 +2060,17 @@ const server = http.createServer(async (req, res) => {
 
     // Signed-in account routes (Media Vid preferences sync)
     if (await authCore.handleAuthenticatedAuthRoutes(req, res, urlObj, auth)) return;
+
+    // Chat Memory: project JSON file (storage/Chat Memory/chat-history.json) <-> Supabase chat_memory
+    if (req.method === 'GET' && pathname === '/api/memory/status') {
+      return await handleChatMemoryStatus(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/api/memory/sync') {
+      return await handleChatMemorySync(req, res);
+    }
+    if (req.method === 'POST' && pathname === '/api/memory/download') {
+      return await handleChatMemoryDownload(req, res);
+    }
 
     // Live Style Library card & tokens preview
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/herk-style-lib/')) {
